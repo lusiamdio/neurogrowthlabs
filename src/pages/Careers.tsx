@@ -119,7 +119,7 @@ function AssessmentPhase({ onComplete }: { onComplete: () => void }) {
 
   return (
     <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, y: -20 }} className="w-full">
-       <div className="bg-graphite-grey/40 backdrop-blur-xl border border-glass-border rounded-3xl overflow-hidden shadow-2xl flex flex-col h-[600px]">
+       <div className="bg-graphite-grey/40 backdrop-blur-xl border border-glass-border rounded-3xl overflow-hidden shadow-2xl flex flex-col h-[70dvh] min-h-[420px] sm:h-[600px]">
           
           <div className="h-16 border-b border-glass-border flex items-center px-6 gap-4 bg-white/5">
              <div className="w-10 h-10 rounded-full bg-midnight-black border border-glass-border flex items-center justify-center p-1">

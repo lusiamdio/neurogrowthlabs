@@ -11,6 +11,11 @@ import { copyToClipboard } from '../utils/clipboard';
 import { buildStableVerificationId, resolveCourseFromParams } from '../utils/certificateId';
 import { verifyCertificateInRegistry } from '../services/sqlApiClient';
 import {
+  getLearnerScopeKey,
+  getOrCreateScopedCertificateDate,
+  readScopedExamScores,
+} from '../utils/learnerStorage';
+import {
   Award,
   ArrowLeft,
   Check,
@@ -72,16 +77,12 @@ export default function CertificateVerification() {
     setNameInput(registeredProfile.name);
   }, [registeredProfile.name]);
 
+  const userScope = getLearnerScopeKey(user);
+
   const examScore = useMemo<number | null>(() => {
-    try {
-      const stored = localStorage.getItem('ngl_course_exam_scores');
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        return typeof parsed[course.id] === 'number' ? parsed[course.id] : null;
-      }
-    } catch {}
-    return null;
-  }, [course.id]);
+    const scores = readScopedExamScores(userScope);
+    return typeof scores[course.id] === 'number' ? scores[course.id] : null;
+  }, [course.id, userScope]);
 
   const verificationId = useMemo(
     () => buildStableVerificationId(course.code, registeredProfile.email, code),
@@ -89,26 +90,8 @@ export default function CertificateVerification() {
   );
 
   const issuedDate = useMemo(() => {
-    try {
-      const certKey = `${course.id}:${registeredProfile.email || 'sample'}`;
-      const stored = JSON.parse(localStorage.getItem('ngl_certificate_dates') || '{}');
-      if (stored[certKey]) return stored[certKey] as string;
-      const formatted = new Date().toLocaleDateString('en-US', {
-        year: 'numeric',
-        month: 'long',
-        day: 'numeric',
-      });
-      stored[certKey] = formatted;
-      localStorage.setItem('ngl_certificate_dates', JSON.stringify(stored));
-      return formatted;
-    } catch {
-      return new Date().toLocaleDateString('en-US', {
-        year: 'numeric',
-        month: 'long',
-        day: 'numeric',
-      });
-    }
-  }, [course.id, registeredProfile.email]);
+    return getOrCreateScopedCertificateDate(userScope, course.id);
+  }, [course.id, userScope]);
 
   const [registryStatus, setRegistryStatus] = useState<'checking' | 'verified' | 'local'>('checking');
   const [registryIssuedAt, setRegistryIssuedAt] = useState<string | null>(null);
@@ -252,9 +235,9 @@ export default function CertificateVerification() {
             initial={{ opacity: 0, y: -20 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -20 }}
-            className="no-print fixed top-24 z-50 left-1/2 -translate-x-1/2 px-5 py-2.5 rounded-lg bg-ai-cyan text-midnight-black font-semibold text-xs shadow-xl flex items-center gap-2"
+            className="no-print fixed top-24 z-50 left-1/2 -translate-x-1/2 w-max max-w-[calc(100vw-2rem)] px-4 sm:px-5 py-2.5 rounded-lg bg-ai-cyan text-midnight-black font-semibold text-xs shadow-xl flex items-center gap-2"
           >
-            <CheckCircle className="w-4 h-4" />
+            <CheckCircle className="w-4 h-4 shrink-0" />
             <span>{toastMessage}</span>
           </motion.div>
         )}
@@ -396,7 +379,7 @@ export default function CertificateVerification() {
           </h3>
           <p className="text-xs text-slate-300 leading-relaxed">
             Every certificate issued by the Sovereign Intelligence Academy reflects the legal scholar name, email, and primary jurisdiction captured during registration, paired with an immutable verification identifier. Institutions can audit this credential at{' '}
-            <code className="text-ai-cyan font-mono">
+            <code className="text-ai-cyan font-mono break-all">
               {window.location.origin}/certificate/{course.id}
             </code>
             .

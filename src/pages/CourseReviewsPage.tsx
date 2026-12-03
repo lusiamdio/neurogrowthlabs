@@ -119,7 +119,7 @@ export default function CourseReviewsPage() {
             initial={{ opacity: 0, y: -20 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -20 }}
-            className="fixed top-24 z-50 left-1/2 -translate-x-1/2 px-5 py-2.5 rounded-lg bg-ai-cyan text-midnight-black font-semibold text-xs shadow-xl flex items-center gap-2"
+            className="fixed top-24 z-50 left-1/2 -translate-x-1/2 w-max max-w-[calc(100vw-2rem)] px-5 py-2.5 rounded-lg bg-ai-cyan text-midnight-black font-semibold text-xs shadow-xl flex items-center gap-2"
           >
             <CheckCircle className="w-4 h-4" />
             <span>{toastMessage}</span>
@@ -280,7 +280,7 @@ export default function CourseReviewsPage() {
                   />
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="text-xs text-slate-400 block mb-1">Professional Role</label>
                     <input

@@ -52,12 +52,12 @@ export default function NotificationCenterPage() {
 
   const handleTestDispatch = async () => {
     if (!user) {
-      showToast('Please sign in to test SendGrid email dispatch.');
+      showToast('Please sign in to test Postmark email dispatch.');
       return;
     }
     const sampleCourse = ACADEMY_COURSES[0];
     await sendCourseEnrollmentNotification({ user, course: sampleCourse });
-    showToast(`Dispatched test enrollment alert to ${user.email} via SendGrid!`);
+    showToast(`Dispatched test enrollment alert to ${user.email} via Postmark!`);
   };
 
   return (
@@ -71,7 +71,7 @@ export default function NotificationCenterPage() {
             initial={{ opacity: 0, y: -20 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -20 }}
-            className="fixed top-24 z-50 left-1/2 -translate-x-1/2 px-5 py-2.5 rounded-lg bg-ai-cyan text-midnight-black font-semibold text-xs shadow-xl flex items-center gap-2"
+            className="fixed top-24 z-50 left-1/2 -translate-x-1/2 w-max max-w-[calc(100vw-2rem)] px-5 py-2.5 rounded-lg bg-ai-cyan text-midnight-black font-semibold text-xs shadow-xl flex items-center gap-2"
           >
             <CheckCircle className="w-4 h-4" />
             <span>{toastMessage}</span>
@@ -105,7 +105,7 @@ export default function NotificationCenterPage() {
           <div className="space-y-2">
             <div className="flex items-center gap-2 text-xs font-mono text-ai-cyan">
               <Mail className="w-4 h-4" />
-              <span>SENDGRID TRANSACTIONAL INFRASTRUCTURE</span>
+              <span>POSTMARK TRANSACTIONAL INFRASTRUCTURE</span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-bold text-white tracking-tight">
               Email Dispatch & Notification Logs
@@ -145,7 +145,7 @@ export default function NotificationCenterPage() {
         </div>
 
         {/* Filter Pills */}
-        <div className="flex items-center gap-2 p-1 bg-white/[0.03] rounded-lg w-fit">
+        <div className="flex flex-wrap items-center gap-2 p-1 bg-white/[0.03] rounded-lg w-fit max-w-full">
           <button
             onClick={() => setFilterType('all')}
             className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
@@ -179,7 +179,7 @@ export default function NotificationCenterPage() {
               <Mail className="w-10 h-10 text-slate-600 mx-auto" />
               <p className="text-base font-bold text-white">No Email Notifications Dispatched Yet</p>
               <p className="text-xs text-slate-400 max-w-md mx-auto">
-                Whenever you enroll in an accredited course or pass the capstone exam, an official SendGrid transactional email alert is sent to your email and recorded here.
+                Whenever you enroll in an accredited course or pass the capstone exam, an official Postmark transactional email alert is sent to your email and recorded here.
               </p>
             </div>
           ) : (

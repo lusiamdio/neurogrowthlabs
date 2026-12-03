@@ -1,5 +1,12 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { supabase } from '../supabase';
+import {
+  claimAdminPasscode,
+  getServerAdminToken,
+  loginAdminViaServer,
+  setServerAdminToken,
+} from '../services/sqlApiClient';
+import { clearSessionLearnerArtifacts } from '../utils/learnerStorage';
 
 interface CustomUser {
   uid: string;
@@ -16,6 +23,7 @@ interface AuthContextType {
   userRole: string | null;
   loading: boolean;
   loginWithEmail: (email: string, password: string) => Promise<void>;
+  claimAdminAccess: (email: string, passcode: string) => Promise<void>;
   registerWithEmail: (email: string, password: string, name?: string, country?: string) => Promise<void>;
   updateDisplayName: (name: string) => void;
   logout: () => Promise<void>;
@@ -23,15 +31,11 @@ interface AuthContextType {
 
 const PRIMARY_SUPER_ADMIN_EMAIL = 'simao@neuroaidevelopment.co.za';
 
-const SUPER_ADMIN_EMAILS = new Set([
+export const SUPER_ADMIN_EMAILS = new Set([
   PRIMARY_SUPER_ADMIN_EMAIL,
   'simao@neurogrowthlabs.co.za',
   'lusimadio12@gmail.com',
 ]);
-
-// SHA-256 digest of the super-admin emergency fallback passphrase
-const SUPER_ADMIN_FALLBACK_HASH =
-  'f493c8e0a2f7e6567210961ea84f52830f09772e581dc5cc404dff18f18512c7';
 
 async function hashPassword(password: string): Promise<string> {
   if (typeof crypto !== 'undefined' && crypto.subtle && typeof TextEncoder !== 'undefined') {
@@ -41,7 +45,6 @@ async function hashPassword(password: string): Promise<string> {
       .map((b) => b.toString(16).padStart(2, '0'))
       .join('');
   }
-  // Deterministic non-reversible FNV-1a fallback when WebCrypto is unavailable
   let h1 = 0x811c9dc5;
   let h2 = 0x811c9dc5;
   for (let i = 0; i < password.length; i++) {
@@ -73,10 +76,27 @@ function writeStoredLearners(accounts: Record<string, any>) {
   }
 }
 
-function deriveRole(email?: string | null, dbRole?: string | null): string {
+function deriveVerifiedRole(email?: string | null, dbRole?: string | null): string {
   if (dbRole) return dbRole;
   const normalized = (email || '').trim().toLowerCase();
   return SUPER_ADMIN_EMAILS.has(normalized) ? 'super_admin' : 'learner';
+}
+
+function persistSafeLearnerCache(learner: CustomUser) {
+  try {
+    const sanitized = {
+      uid: learner.uid,
+      id: learner.id,
+      email: learner.email,
+      displayName: learner.displayName,
+      country: learner.country,
+      registeredAt: learner.registeredAt,
+      role: 'learner',
+    };
+    localStorage.setItem('ngl_learner_session', JSON.stringify(sanitized));
+  } catch {
+    // Ignore storage quota errors
+  }
 }
 
 const AuthContext = createContext<AuthContextType>({
@@ -84,6 +104,7 @@ const AuthContext = createContext<AuthContextType>({
   userRole: null,
   loading: true,
   loginWithEmail: async () => {},
+  claimAdminAccess: async () => {},
   registerWithEmail: async () => {},
   updateDisplayName: () => {},
   logout: async () => {},
@@ -97,14 +118,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    // Remove any legacy insecure admin session flag from localStorage immediately
+    try {
+      localStorage.removeItem('local_admin_session');
+    } catch {
+      // Ignore storage access errors
+    }
+
     // Migrate any legacy plaintext passwords in localStorage to hashed entries
     try {
       const existing = readStoredLearners();
-      let mutated = false;
       Object.keys(existing).forEach((emailKey) => {
         const entry = existing[emailKey];
         if (entry && typeof entry.password === 'string' && !entry.passwordHash) {
-          mutated = true;
           hashPassword(entry.password).then((hash) => {
             const latest = readStoredLearners();
             if (latest[emailKey]) {
@@ -115,9 +141,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           });
         }
       });
-      if (mutated) {
-        // Handled asynchronously per entry above
-      }
     } catch {
       // Non-blocking migration
     }
@@ -128,7 +151,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const cleanEmail = (sUser.email || '').trim().toLowerCase();
       const storedAccounts = readStoredLearners();
       const localReg = storedAccounts[cleanEmail] || {};
-      let role = deriveRole(cleanEmail);
+      let role = deriveVerifiedRole(cleanEmail);
 
       try {
         const { data } = await supabase
@@ -177,50 +200,53 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const getInitialSession = async () => {
       try {
-        if (localStorage.getItem('local_admin_session') === 'true') {
+        // 1. Always prefer live verified Supabase session first
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        if (!isMounted) return;
+
+        if (session?.user) {
+          const mappedUser = await resolveSupabaseUser(session.user);
           if (!isMounted) return;
-          setUser({
-            uid: 'simao-fallback-id',
-            id: 'simao-fallback-id',
-            email: PRIMARY_SUPER_ADMIN_EMAIL,
-            displayName: 'Mr. Lusimanadio Soki Simao, MBA',
-            country: 'South Africa',
-          });
-          setUserRole('super_admin');
+          setUser(mappedUser);
+          setUserRole(mappedUser.role || deriveVerifiedRole(mappedUser.email));
           setLoading(false);
           return;
         }
 
+        // 2. Fallback to offline learner cache ONLY for non-admin learners, strictly capped at 'learner'
         const savedLearner = localStorage.getItem('ngl_learner_session');
         if (savedLearner) {
           try {
             const parsed = JSON.parse(savedLearner);
-            if (parsed && parsed.email) {
+            const cachedEmail = (parsed?.email || '').trim().toLowerCase();
+            if (parsed && cachedEmail && !SUPER_ADMIN_EMAILS.has(cachedEmail)) {
               if (!isMounted) return;
-              setUser(parsed);
-              setUserRole(parsed.role || deriveRole(parsed.email));
+              const safeLearner: CustomUser = {
+                uid: parsed.uid || parsed.id || `learner-${cachedEmail}`,
+                id: parsed.id || parsed.uid || `learner-${cachedEmail}`,
+                email: cachedEmail,
+                displayName: parsed.displayName || cachedEmail.split('@')[0],
+                country: parsed.country || 'South Africa',
+                registeredAt: parsed.registeredAt,
+                role: 'learner',
+              };
+              setUser(safeLearner);
+              setUserRole('learner');
               setLoading(false);
               return;
             }
+            localStorage.removeItem('ngl_learner_session');
           } catch (e) {
             console.warn('Failed to parse saved learner session, clearing invalid cache:', e);
             localStorage.removeItem('ngl_learner_session');
           }
         }
 
-        const {
-          data: { session },
-        } = await supabase.auth.getSession();
         if (!isMounted) return;
-        if (session?.user) {
-          const mappedUser = await resolveSupabaseUser(session.user);
-          if (!isMounted) return;
-          setUser(mappedUser);
-          setUserRole(mappedUser.role || deriveRole(mappedUser.email));
-        } else {
-          setUser(null);
-          setUserRole(null);
-        }
+        setUser(null);
+        setUserRole(null);
       } catch (err) {
         console.warn('Session initialization fallback:', err);
       } finally {
@@ -235,16 +261,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const res = supabase.auth.onAuthStateChange(async (event, session) => {
         if (!isMounted) return;
         if (event === 'INITIAL_SESSION') return;
-        if (localStorage.getItem('local_admin_session') === 'true') {
-          return;
-        }
 
         if (session?.user) {
+          setServerAdminToken(null);
           const mappedUser = await resolveSupabaseUser(session.user);
           if (!isMounted) return;
           setUser(mappedUser);
-          setUserRole(mappedUser.role || deriveRole(mappedUser.email));
-        } else {
+          setUserRole(mappedUser.role || deriveVerifiedRole(mappedUser.email));
+        } else if (!getServerAdminToken()) {
           const savedLearner = localStorage.getItem('ngl_learner_session');
           if (!savedLearner) {
             setUser(null);
@@ -271,43 +295,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser((prev) => {
       if (!prev) return null;
       const updated = { ...prev, displayName: name.trim() };
-      try {
-        localStorage.setItem('ngl_learner_session', JSON.stringify(updated));
-      } catch {
-        // Ignore quota errors
+      if (!SUPER_ADMIN_EMAILS.has((prev.email || '').trim().toLowerCase()) && userRole === 'learner') {
+        persistSafeLearnerCache(updated);
       }
       return updated;
     });
   };
 
+  const claimAdminAccess = async (email: string, passcode: string) => {
+    const cleanEmail = email.trim().toLowerCase();
+    const { user: adminUser } = await claimAdminPasscode(cleanEmail, passcode);
+    setUser(adminUser);
+    setUserRole('super_admin');
+  };
+
   const loginWithEmail = async (email: string, password: string) => {
     const cleanEmail = email.trim().toLowerCase();
+    const isAdminEmail = SUPER_ADMIN_EMAILS.has(cleanEmail);
     const passwordHash = await hashPassword(password);
-    const isSuperAdminEmergencyMatch =
-      (cleanEmail === PRIMARY_SUPER_ADMIN_EMAIL || cleanEmail === 'simao@neurogrowthlabs.co.za') &&
-      passwordHash === SUPER_ADMIN_FALLBACK_HASH;
-
-    // 1. Check locally stored learner account when registered local-only or browser is offline
     const storedAccounts = readStoredLearners();
     const existingLocal = storedAccounts[cleanEmail];
     const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
 
-    if (isOffline && isSuperAdminEmergencyMatch) {
-      localStorage.setItem('local_admin_session', 'true');
-      const adminUser: CustomUser = {
-        uid: 'simao-fallback-id',
-        id: 'simao-fallback-id',
-        email: PRIMARY_SUPER_ADMIN_EMAIL,
-        displayName: 'Mr. Lusimanadio Soki Simao, MBA',
-        country: 'South Africa',
-        role: 'super_admin',
-      };
-      setUser(adminUser);
-      setUserRole('super_admin');
-      return;
-    }
-
-    if (existingLocal && (existingLocal.localOnly || isOffline)) {
+    if (!isAdminEmail && existingLocal && (existingLocal.localOnly || isOffline)) {
       const passwordMatches =
         (existingLocal.passwordHash && existingLocal.passwordHash === passwordHash) ||
         (!existingLocal.passwordHash && existingLocal.password === password);
@@ -315,7 +325,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const uid =
           existingLocal.uid ||
           'learner-' + btoa(cleanEmail).replace(/[^a-zA-Z0-9]/g, '').slice(0, 16);
-        const role = deriveRole(cleanEmail);
         const learnerUser: CustomUser = {
           uid,
           id: uid,
@@ -323,17 +332,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           displayName: existingLocal.displayName || cleanEmail.split('@')[0],
           country: existingLocal.country || 'South Africa',
           registeredAt: existingLocal.registeredAt,
-          role,
+          role: 'learner',
         };
+        setServerAdminToken(null);
         setUser(learnerUser);
-        setUserRole(role);
-        localStorage.setItem('ngl_learner_session', JSON.stringify(learnerUser));
+        setUserRole('learner');
+        persistSafeLearnerCache(learnerUser);
         return;
       }
       throw new Error('Invalid email or password. Please check your credentials.');
     }
 
-    // 3. Primary Supabase authentication
+    // Primary Supabase authentication
     try {
       const { data, error } = await supabase.auth.signInWithPassword({
         email: cleanEmail,
@@ -341,8 +351,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
       if (error) throw error;
       if (data?.user) {
+        setServerAdminToken(null);
         const localReg = storedAccounts[cleanEmail] || {};
-        const role = deriveRole(cleanEmail);
+        const role = deriveVerifiedRole(cleanEmail);
         const mappedUser: CustomUser = {
           uid: data.user.id,
           id: data.user.id,
@@ -360,26 +371,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
         setUser(mappedUser);
         setUserRole(role);
-        localStorage.setItem('ngl_learner_session', JSON.stringify(mappedUser));
+        if (role === 'learner') {
+          persistSafeLearnerCache(mappedUser);
+        } else {
+          localStorage.removeItem('ngl_learner_session');
+        }
         return;
       }
     } catch (err: any) {
-      if (isSuperAdminEmergencyMatch) {
-        localStorage.setItem('local_admin_session', 'true');
-        const adminUser: CustomUser = {
-          uid: 'simao-fallback-id',
-          id: 'simao-fallback-id',
-          email: PRIMARY_SUPER_ADMIN_EMAIL,
-          displayName: 'Mr. Lusimanadio Soki Simao, MBA',
-          country: 'South Africa',
-          role: 'super_admin',
-        };
+      // If a Super Admin account signs in via server-configured passcode (when Supabase Auth is offline/unprovisioned)
+      if (isAdminEmail) {
+        const { user: adminUser } = await loginAdminViaServer(cleanEmail, password);
         setUser(adminUser);
         setUserRole('super_admin');
+        localStorage.removeItem('ngl_learner_session');
         return;
       }
 
-      // Fallback ONLY to verified locally registered accounts (never accept arbitrary unverified passwords)
+      // Offline fallback ONLY for non-admin locally registered accounts
       const account = storedAccounts[cleanEmail];
       if (account) {
         const passwordMatches =
@@ -389,7 +398,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const uid =
             account.uid ||
             'learner-' + btoa(cleanEmail).replace(/[^a-zA-Z0-9]/g, '').slice(0, 16);
-          const role = deriveRole(cleanEmail);
           const learnerUser: CustomUser = {
             uid,
             id: uid,
@@ -397,11 +405,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             displayName: account.displayName || cleanEmail.split('@')[0],
             country: account.country || 'South Africa',
             registeredAt: account.registeredAt,
-            role,
+            role: 'learner',
           };
           setUser(learnerUser);
-          setUserRole(role);
-          localStorage.setItem('ngl_learner_session', JSON.stringify(learnerUser));
+          setUserRole('learner');
+          persistSafeLearnerCache(learnerUser);
           return;
         }
         throw new Error('Invalid email or password. Please check your credentials.');
@@ -445,7 +453,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (error) throw error;
 
       if (data?.user) {
-        const role = deriveRole(cleanEmail);
+        const role = deriveVerifiedRole(cleanEmail);
         const mappedUser: CustomUser = {
           uid: data.user.id,
           id: data.user.id,
@@ -457,7 +465,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
         setUser(mappedUser);
         setUserRole(role);
-        localStorage.setItem('ngl_learner_session', JSON.stringify(mappedUser));
+        if (role === 'learner') {
+          persistSafeLearnerCache(mappedUser);
+        }
 
         const storedAccounts = readStoredLearners();
         storedAccounts[cleanEmail] = {
@@ -472,12 +482,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       }
     } catch (err: any) {
+      if (SUPER_ADMIN_EMAILS.has(cleanEmail)) {
+        throw new Error(
+          err?.message || 'Super Admin accounts cannot fall back to unverified offline registration.'
+        );
+      }
+
       console.warn(
         'Sign up via remote API unavailable, activating resilient local learner profile:',
         err?.message || err
       );
       const newUid = 'learner-' + Date.now() + '-' + Math.random().toString(36).substring(2, 7);
-      const role = deriveRole(cleanEmail);
       const resilientLearner: CustomUser = {
         uid: newUid,
         id: newUid,
@@ -485,7 +500,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         displayName: formattedName,
         country: formattedCountry,
         registeredAt,
-        role,
+        role: 'learner',
       };
 
       const storedAccounts = readStoredLearners();
@@ -501,14 +516,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       writeStoredLearners(storedAccounts);
 
       setUser(resilientLearner);
-      setUserRole(role);
-      localStorage.setItem('ngl_learner_session', JSON.stringify(resilientLearner));
+      setUserRole('learner');
+      persistSafeLearnerCache(resilientLearner);
     }
   };
 
   const logout = async () => {
-    localStorage.removeItem('local_admin_session');
-    localStorage.removeItem('ngl_learner_session');
+    setServerAdminToken(null);
+    clearSessionLearnerArtifacts();
     try {
       await supabase.auth.signOut();
     } catch (err) {
@@ -521,7 +536,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   return (
     <AuthContext.Provider
-      value={{ user, userRole, loading, loginWithEmail, registerWithEmail, updateDisplayName, logout }}
+      value={{
+        user,
+        userRole,
+        loading,
+        loginWithEmail,
+        claimAdminAccess,
+        registerWithEmail,
+        updateDisplayName,
+        logout,
+      }}
     >
       {children}
     </AuthContext.Provider>

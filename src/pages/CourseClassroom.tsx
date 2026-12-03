@@ -14,9 +14,21 @@ import {
 } from '../services/emailNotificationService';
 import { buildStableVerificationId } from '../utils/certificateId';
 import {
+  fetchUserCertificatesFromSql,
+  fetchUserEnrollmentsFromSql,
   syncCourseEnrollmentToSql,
   syncCertificateToSql,
 } from '../services/sqlApiClient';
+import {
+  getLearnerScopeKey,
+  readScopedCompletedModules,
+  readScopedEnrolledCourses,
+  readScopedExamScores,
+  writeScopedCompletedModules,
+  writeScopedEnrolledCourses,
+  writeScopedExamScores,
+} from '../utils/learnerStorage';
+import { sanitizeYouTubeVideoId } from '../utils/mediaSafety';
 import { 
   ArrowLeft, ArrowRight, Award, BookOpen, Check, CheckCircle2, 
   Clock, ExternalLink, Globe, HelpCircle, MessageSquare, Play, 
@@ -36,32 +48,18 @@ export default function CourseClassroom() {
   // Active view tab
   const [activeTab, setActiveTab] = useState<'modules' | 'videos' | 'assignment' | 'reviews'>('modules');
 
-  // Completed modules tracking
+  const userScope = getLearnerScopeKey(user);
+
+  // Completed modules tracking (scoped per active user)
   const [completedModuleIds, setCompletedModuleIds] = useState<string[]>(() => {
-    try {
-      const stored = localStorage.getItem('ngl_completed_modules');
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        return parsed[course.id] || [];
-      }
-      return [];
-    } catch {
-      return [];
-    }
+    const map = readScopedCompletedModules(userScope);
+    return map[course.id] || [];
   });
 
-  // Exam scores
+  // Exam scores (scoped per active user)
   const [examScore, setExamScore] = useState<number | null>(() => {
-    try {
-      const stored = localStorage.getItem('ngl_course_exam_scores');
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        return parsed[course.id] ?? null;
-      }
-      return null;
-    } catch {
-      return null;
-    }
+    const scores = readScopedExamScores(userScope);
+    return typeof scores[course.id] === 'number' ? scores[course.id] : null;
   });
 
   // Active module & video selection
@@ -108,25 +106,64 @@ export default function CourseClassroom() {
     toastTimerRef.current = setTimeout(() => setToastMessage(null), 4000);
   };
 
-  // Sync completed modules to localStorage & enroll user
+  // Re-load scoped state & hydrate from SQL when user changes
   useEffect(() => {
-    try {
-      const stored = localStorage.getItem('ngl_enrolled_courses');
-      const enrolled = stored ? JSON.parse(stored) : [];
-      if (!enrolled.includes(course.id)) {
-        enrolled.push(course.id);
-        localStorage.setItem('ngl_enrolled_courses', JSON.stringify(enrolled));
-      }
-    } catch {}
-  }, [course.id]);
+    const syncLocalScope = () => {
+      const modMap = readScopedCompletedModules(userScope);
+      setCompletedModuleIds(modMap[course.id] || []);
+      const scores = readScopedExamScores(userScope);
+      const localScore = typeof scores[course.id] === 'number' ? scores[course.id] : null;
+      setExamScore(localScore);
+      setHasPassedExam(localScore !== null && localScore >= 70);
+    };
+
+    syncLocalScope();
+
+    const enrolled = readScopedEnrolledCourses(userScope);
+    if (!enrolled.includes(course.id)) {
+      writeScopedEnrolledCourses(userScope, [...enrolled, course.id]);
+    }
+
+    if (user) {
+      let isMounted = true;
+      fetchUserEnrollmentsFromSql()
+        .then((rows) => {
+          if (!isMounted) return;
+          const match = rows.find((r) => r?.course_id === course.id);
+          if (match && Array.isArray(match.completed_lectures)) {
+            setCompletedModuleIds((prev) =>
+              Array.from(new Set([...prev, ...match.completed_lectures]))
+            );
+          }
+        })
+        .catch(() => {});
+
+      fetchUserCertificatesFromSql()
+        .then((certs) => {
+          if (!isMounted) return;
+          const certMatch = certs.find((c) => c?.course_id === course.id && !c?.revoked);
+          if (certMatch) {
+            setHasPassedExam(true);
+            setExamScore((prev) => (prev !== null && prev >= 70 ? prev : 100));
+          }
+        })
+        .catch(() => {});
+
+      window.addEventListener('ngl_auth_changed', syncLocalScope);
+      return () => {
+        isMounted = false;
+        window.removeEventListener('ngl_auth_changed', syncLocalScope);
+      };
+    }
+
+    window.addEventListener('ngl_auth_changed', syncLocalScope);
+    return () => window.removeEventListener('ngl_auth_changed', syncLocalScope);
+  }, [course.id, userScope, user]);
 
   useEffect(() => {
-    try {
-      const stored = localStorage.getItem('ngl_completed_modules');
-      const parsed = stored ? JSON.parse(stored) : {};
-      parsed[course.id] = completedModuleIds;
-      localStorage.setItem('ngl_completed_modules', JSON.stringify(parsed));
-    } catch {}
+    const modMap = readScopedCompletedModules(userScope);
+    modMap[course.id] = completedModuleIds;
+    writeScopedCompletedModules(userScope, modMap);
 
     if (user) {
       const pct = Math.round((completedModuleIds.length / Math.max(course.modules.length, 1)) * 100);
@@ -139,7 +176,7 @@ export default function CourseClassroom() {
         completedLectures: completedModuleIds,
       }).catch(() => {});
     }
-  }, [completedModuleIds, course.id, course.title, course.modules.length, user, hasPassedExam]);
+  }, [completedModuleIds, course.id, course.title, course.modules.length, user, userScope, hasPassedExam]);
 
   // Load reviews on mount
   useEffect(() => {
@@ -165,10 +202,11 @@ export default function CourseClassroom() {
     selectedCompanionIndex !== null && currentVideo.companionVideos?.[selectedCompanionIndex]
       ? currentVideo.companionVideos[selectedCompanionIndex]
       : null;
-  const activeVideoId = activeCompanion ? activeCompanion.videoId : currentVideo.videoId;
+  const rawActiveVideoId = activeCompanion ? activeCompanion.videoId : currentVideo.videoId;
+  const safeActiveVideoId = sanitizeYouTubeVideoId(rawActiveVideoId);
   const activeVideoUrl = activeCompanion
     ? activeCompanion.url
-    : currentVideo.url || `https://www.youtube.com/watch?v=${currentVideo.videoId}`;
+    : currentVideo.url || (safeActiveVideoId ? `https://www.youtube.com/watch?v=${safeActiveVideoId}` : 'https://www.youtube.com');
   const activeVideoTitle = activeCompanion ? activeCompanion.title : currentVideo.title;
   const activeVideoChannel = activeCompanion ? activeCompanion.channel : currentVideo.channel;
 
@@ -192,12 +230,9 @@ export default function CourseClassroom() {
     setExamScore(calculatedScore);
     setSubmittedExam(true);
 
-    try {
-      const stored = localStorage.getItem('ngl_course_exam_scores');
-      const parsed = stored ? JSON.parse(stored) : {};
-      parsed[course.id] = calculatedScore;
-      localStorage.setItem('ngl_course_exam_scores', JSON.stringify(parsed));
-    } catch {}
+    const existingScores = readScopedExamScores(userScope);
+    existingScores[course.id] = calculatedScore;
+    writeScopedExamScores(userScope, existingScores);
 
     if (calculatedScore >= 70) {
       setHasPassedExam(true);
@@ -302,9 +337,9 @@ export default function CourseClassroom() {
             initial={{ opacity: 0, y: -20 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -20 }}
-            className="fixed top-24 z-50 left-1/2 -translate-x-1/2 px-5 py-2.5 rounded-lg bg-ai-cyan text-midnight-black font-semibold text-xs shadow-xl flex items-center gap-2"
+            className="fixed top-24 z-50 left-1/2 -translate-x-1/2 w-max max-w-[calc(100vw-2rem)] px-4 sm:px-5 py-2.5 rounded-lg bg-ai-cyan text-midnight-black font-semibold text-xs shadow-xl flex items-center gap-2"
           >
-            <CheckCircle className="w-4 h-4" />
+            <CheckCircle className="w-4 h-4 shrink-0" />
             <span>{toastMessage}</span>
           </motion.div>
         )}
@@ -737,13 +772,27 @@ export default function CourseClassroom() {
             {/* Right Video Theater View */}
             <div className="lg:col-span-8 bg-[#0c1018] rounded-2xl p-6 sm:p-8 shadow-xl space-y-5">
               <div className="relative aspect-video rounded-xl overflow-hidden bg-black shadow-2xl">
-                <iframe
-                  src={`https://www.youtube-nocookie.com/embed/${activeVideoId}`}
-                  title={activeVideoTitle}
-                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                  allowFullScreen
-                  className="w-full h-full border-0"
-                />
+                {safeActiveVideoId ? (
+                  <iframe
+                    src={`https://www.youtube-nocookie.com/embed/${safeActiveVideoId}`}
+                    title={activeVideoTitle}
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                    allowFullScreen
+                    className="w-full h-full border-0"
+                  />
+                ) : (
+                  <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center gap-3">
+                    <p className="text-sm text-slate-300">Video preview unavailable in embedded player.</p>
+                    <a
+                      href={activeVideoUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-4 py-2 rounded-lg bg-ai-cyan text-midnight-black text-xs font-bold"
+                    >
+                      Open Masterclass on YouTube
+                    </a>
+                  </div>
+                )}
               </div>
 
               <div className="space-y-3">
@@ -846,7 +895,7 @@ export default function CourseClassroom() {
                       </p>
                     </div>
 
-                    <div className="space-y-2 pl-9">
+                    <div className="space-y-2 pl-0 sm:pl-9">
                       {q.options.map((opt, oIdx) => {
                         const isChosen = selectedOpt === oIdx;
 
@@ -855,7 +904,7 @@ export default function CourseClassroom() {
                             key={oIdx}
                             disabled={submittedExam}
                             onClick={() => setUserAnswers(prev => ({ ...prev, [q.id]: oIdx }))}
-                            className={`w-full text-left p-3 rounded-lg text-xs transition-all flex items-center justify-between ${
+                            className={`w-full text-left p-3 rounded-lg text-xs transition-all flex items-center justify-between gap-2 ${
                               isChosen
                                 ? 'bg-ai-cyan text-midnight-black font-semibold shadow-md'
                                 : 'bg-white/[0.03] text-slate-300 hover:bg-white/[0.07] hover:text-white'
@@ -870,7 +919,7 @@ export default function CourseClassroom() {
 
                     {/* Feedback on submit */}
                     {submittedExam && (
-                      <div className={`mt-3 p-3 rounded-lg text-xs leading-relaxed pl-9 ${
+                      <div className={`mt-3 p-3 rounded-lg text-xs leading-relaxed pl-3 sm:pl-9 ${
                         isCorrect ? 'bg-green-500/10 text-green-300' : 'bg-red-500/10 text-red-300'
                       }`}>
                         <strong>{isCorrect ? 'Correct! ' : 'Incorrect: '}</strong>

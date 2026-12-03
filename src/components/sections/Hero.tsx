@@ -22,7 +22,7 @@ export default function HeroSection() {
       </motion.div>
 
       {/* Main Content */}
-      <div className="relative z-10 w-full max-w-7xl mx-auto px-6 mt-32">
+      <div className="relative z-10 w-full max-w-7xl mx-auto px-4 sm:px-6 mt-20 sm:mt-32">
         <motion.div
           initial={{ opacity: 0, y: 30 }}
           animate={{ opacity: 1, y: 0 }}
@@ -30,7 +30,7 @@ export default function HeroSection() {
           className="flex flex-col items-center justify-center text-center gap-8 w-full"
         >
           <div className="max-w-4xl mx-auto">
-            <h1 className="text-5xl md:text-7xl lg:text-[5.5rem] font-bold tracking-tighter mb-6 leading-[1.05] drop-shadow-2xl text-white">
+            <h1 className="text-4xl sm:text-5xl md:text-7xl lg:text-[5.5rem] font-bold tracking-tighter mb-6 leading-[1.05] drop-shadow-2xl text-white">
               Building Africa’s <br/>
               <span className="text-transparent bg-clip-text bg-gradient-to-r from-ai-cyan via-electric-blue to-violet-glow glow-text">Intelligent Digital Future</span>
             </h1>

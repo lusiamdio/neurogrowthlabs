@@ -213,7 +213,7 @@ export default function Contact() {
                <Sparkles className="w-4 h-4" /> Global Communication Gateway
             </div>
             
-            <h1 className="text-5xl md:text-7xl lg:text-[5.5rem] font-bold tracking-tighter mb-8 text-white leading-[1.1]">
+            <h1 className="text-4xl sm:text-5xl md:text-7xl lg:text-[5.5rem] font-bold tracking-tighter mb-8 text-white leading-[1.1]">
               Connect With the <br/>
               <span className="text-transparent bg-clip-text bg-gradient-to-r from-ai-cyan via-electric-blue to-violet-glow glow-text">Future</span>
             </h1>
@@ -384,7 +384,7 @@ export default function Contact() {
 
            {/* Right: AI Chat Panel */}
            <motion.div initial={{ opacity: 0, x: 30 }} whileInView={{ opacity: 1, x: 0 }} viewport={{ once: true }} className="w-full lg:w-2/5">
-              <div className="h-full w-full bg-graphite-grey/50 backdrop-blur-xl border border-glass-border rounded-3xl overflow-hidden shadow-2xl flex flex-col min-h-[500px]">
+              <div className="h-full w-full bg-graphite-grey/50 backdrop-blur-xl border border-glass-border rounded-3xl overflow-hidden shadow-2xl flex flex-col min-h-[420px] sm:min-h-[500px]">
                  
                  <div className="p-4 border-b border-glass-border flex items-center gap-3 bg-white/5">
                     <div className="relative">
@@ -459,11 +459,11 @@ export default function Contact() {
                   <div className="space-y-3">
                     <div>
                       <p className="text-white text-sm font-medium">General Inquiries</p>
-                      <p className="text-electric-blue text-sm">info@neuroaidevelopment.co.za</p>
+                      <p className="text-electric-blue text-sm break-all">info@neuroaidevelopment.co.za</p>
                     </div>
                     <div>
                       <p className="text-white text-sm font-medium">Enterprise</p>
-                      <p className="text-electric-blue text-sm">enterprise@neuroaidevelopment.co.za</p>
+                      <p className="text-electric-blue text-sm break-all">enterprise@neuroaidevelopment.co.za</p>
                     </div>
                   </div>
                </div>
@@ -474,11 +474,11 @@ export default function Contact() {
                   <div className="space-y-3">
                     <div>
                       <p className="text-white text-sm font-medium">Partnerships</p>
-                      <p className="text-green-400 text-sm">partners@neuroaidevelopment.co.za</p>
+                      <p className="text-green-400 text-sm break-all">partners@neuroaidevelopment.co.za</p>
                     </div>
                     <div>
                       <p className="text-white text-sm font-medium">Careers</p>
-                      <p className="text-ai-cyan text-sm">careers@neuroaidevelopment.co.za</p>
+                      <p className="text-ai-cyan text-sm break-all">careers@neuroaidevelopment.co.za</p>
                     </div>
                   </div>
                </div>

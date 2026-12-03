@@ -10,6 +10,7 @@ import { tryParseTableBlock } from '../utils/tableParser';
 import ResearchTableView from '../components/ResearchTableView';
 import ResearchTablesPanel from '../components/ResearchTablesPanel';
 import { copyToClipboard } from '../utils/clipboard';
+import { isSafePdfUrl } from '../utils/mediaSafety';
 import {
   ArrowLeft,
   BookOpen,
@@ -35,11 +36,12 @@ export default function ResearchArticle() {
   const { user } = useAuth();
 
   const paper = RESEARCH_PAPERS.find((p) => p.id === paperId) || RESEARCH_PAPERS[0];
+  const hasSafePdf = Boolean(paper.pdfUrl && isSafePdfUrl(paper.pdfUrl));
 
   const initialTabParam = searchParams.get('tab');
   const [viewTab, setViewTab] = useState<'text' | 'tables' | 'pdf'>(() => {
     if (initialTabParam === 'tables') return 'tables';
-    if (initialTabParam === 'pdf' && paper.pdfUrl) return 'pdf';
+    if (initialTabParam === 'pdf' && hasSafePdf) return 'pdf';
     return 'text';
   });
 
@@ -52,10 +54,10 @@ export default function ResearchArticle() {
   useEffect(() => {
     const t = searchParams.get('tab');
     if (t === 'tables') setViewTab('tables');
-    else if (t === 'pdf' && paper.pdfUrl) setViewTab('pdf');
+    else if (t === 'pdf' && hasSafePdf) setViewTab('pdf');
     else setViewTab('text');
     window.scrollTo({ top: 0, behavior: 'auto' });
-  }, [paper.id, paper.pdfUrl, searchParams]);
+  }, [paper.id, hasSafePdf, searchParams]);
 
   // Subtle top reading progress indicator
   useEffect(() => {
@@ -231,7 +233,7 @@ export default function ResearchArticle() {
             initial={{ opacity: 0, y: -16 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -16 }}
-            className="fixed top-24 z-50 left-1/2 -translate-x-1/2 px-5 py-2.5 rounded-lg bg-[#c5a059] text-[#080b11] font-semibold text-xs shadow-xl flex items-center gap-2"
+            className="fixed top-24 z-50 left-1/2 -translate-x-1/2 w-max max-w-[calc(100vw-2rem)] px-5 py-2.5 rounded-lg bg-[#c5a059] text-[#080b11] font-semibold text-xs shadow-xl flex items-center gap-2"
           >
             <CheckCircle className="w-4 h-4" />
             <span>{toastMessage}</span>
@@ -288,7 +290,7 @@ export default function ResearchArticle() {
               )}
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={handleCopyBibtex}
@@ -313,7 +315,7 @@ export default function ResearchArticle() {
                 className="h-9 px-4 rounded-lg bg-[#c5a059] hover:bg-white light:hover:bg-stone-900 light:hover:text-white text-[#080b11] text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-sm whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span>{paper.pdfUrl ? 'Download PDF' : 'Download Paper'}</span>
+                <span>{hasSafePdf ? 'Download PDF' : 'Download Paper'}</span>
               </button>
             </div>
           </div>
@@ -340,11 +342,11 @@ export default function ResearchArticle() {
 
           {/* Reader Mode Segmented Bar */}
           <div className="pt-2 flex flex-wrap items-center justify-between gap-4">
-            <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-white/[0.04] light:bg-stone-100">
+            <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-white/[0.04] light:bg-stone-100 max-w-full">
               <button
                 type="button"
                 onClick={() => switchTab('text')}
-                className={`px-4 py-2 rounded-md text-xs font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`px-3 sm:px-4 py-2 rounded-md text-xs font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                   viewTab === 'text'
                     ? 'bg-white text-[#080b11] light:bg-stone-900 light:text-white shadow-sm'
                     : 'text-slate-300 light:text-stone-700 hover:text-white light:hover:text-stone-900'
@@ -357,7 +359,7 @@ export default function ResearchArticle() {
               <button
                 type="button"
                 onClick={() => switchTab('tables')}
-                className={`px-4 py-2 rounded-md text-xs font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`px-3 sm:px-4 py-2 rounded-md text-xs font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                   viewTab === 'tables'
                     ? 'bg-white text-[#080b11] light:bg-stone-900 light:text-white shadow-sm'
                     : 'text-slate-300 light:text-stone-700 hover:text-white light:hover:text-stone-900'
@@ -374,11 +376,11 @@ export default function ResearchArticle() {
                 </span>
               </button>
 
-              {paper.pdfUrl && (
+              {hasSafePdf && (
                 <button
                   type="button"
                   onClick={() => switchTab('pdf')}
-                  className={`px-4 py-2 rounded-md text-xs font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`px-3 sm:px-4 py-2 rounded-md text-xs font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                     viewTab === 'pdf'
                       ? 'bg-white text-[#080b11] light:bg-stone-900 light:text-white shadow-sm'
                       : 'text-slate-300 light:text-stone-700 hover:text-white light:hover:text-stone-900'
@@ -654,16 +656,16 @@ export default function ResearchArticle() {
         )}
 
         {/* VIEW 3: ORIGINAL PDF DOCUMENT EMBED */}
-        {viewTab === 'pdf' && paper.pdfUrl && (
-          <div className="bg-[#0c111b] light:bg-white rounded-2xl p-6 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.08)] light:shadow-[inset_0_0_0_1px_rgba(28,25,23,0.12)] space-y-4">
+        {viewTab === 'pdf' && hasSafePdf && paper.pdfUrl && (
+          <div className="bg-[#0c111b] light:bg-white rounded-2xl p-4 sm:p-6 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.08)] light:shadow-[inset_0_0_0_1px_rgba(28,25,23,0.12)] space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3 pb-2">
               <span className="text-xs font-mono tabular-nums text-slate-400 light:text-stone-600">
                 Original Uploaded PDF Document ({paper.pages} Pages)
               </span>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <a
-                  href={paper.pdfUrl}
+                  href={paper.pdfUrl.trim()}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="px-3.5 py-2 rounded-lg bg-white/[0.05] light:bg-stone-100 hover:bg-white/10 light:hover:bg-stone-200 text-xs font-medium text-slate-200 light:text-stone-800 flex items-center gap-1.5 transition-colors"
@@ -683,9 +685,9 @@ export default function ResearchArticle() {
               </div>
             </div>
 
-            <div className="w-full h-[750px] rounded-xl overflow-hidden bg-black/60">
+            <div className="w-full h-[62dvh] min-h-[400px] sm:h-[750px] rounded-xl overflow-hidden bg-black/60">
               <iframe
-                src={`${paper.pdfUrl}#toolbar=1&navpanes=0`}
+                src={`${paper.pdfUrl.trim()}#toolbar=1&navpanes=0`}
                 title={paper.title}
                 className="w-full h-full border-0"
               />

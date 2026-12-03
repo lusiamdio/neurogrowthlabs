@@ -7,7 +7,7 @@
 import { db, isFirebaseConfigured } from '../firebase';
 import { collection, doc, setDoc, getDocs, query, where } from 'firebase/firestore';
 import { safeFetchJson } from '../utils/safeFetchJson';
-import { getActiveAccessToken } from '../services/sqlApiClient';
+import { getActiveAccessToken, toggleReviewHelpfulInSql } from '../services/sqlApiClient';
 
 export interface CourseReview {
   id: string;
@@ -460,6 +460,17 @@ export async function toggleReviewHelpful(reviewId: string, isRemoving = false):
     localStorage.setItem(STORAGE_KEY, JSON.stringify(updatedList));
   } catch {
     // ignore
+  }
+
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(reviewId)) {
+    try {
+      const sqlRes = await toggleReviewHelpfulInSql(reviewId, isRemoving);
+      if (sqlRes?.updated && typeof sqlRes.helpfulCount === 'number') {
+        updatedCount = sqlRes.helpfulCount;
+      }
+    } catch {
+      // offline fallback continues cleanly
+    }
   }
 
   try {

@@ -17,6 +17,21 @@ import { db, isFirebaseConfigured } from '../firebase';
 import { supabase } from '../supabase';
 import { copyToClipboard } from '../utils/clipboard';
 import productionSchemaSql from '../../server/db/production_schema.sql?raw';
+import {
+  getAdminAuthStatus,
+  fetchPublishedWebinars,
+  fetchPortalRegistrationsFromSql,
+  fetchPortalPartnersFromSql,
+  fetchPortalContactsFromSql,
+  fetchPortalSubscriptionsFromSql,
+  createWebinarViaSql,
+  deleteWebinarViaSql,
+  updatePartnerStatusViaSql,
+  deletePartnerViaSql,
+  updateContactStatusViaSql,
+  deleteContactViaSql,
+  deleteSubscriberViaSql,
+} from '../services/sqlApiClient';
 import Navbar from '../components/sections/Navbar';
 import Footer from '../components/sections/Footer';
 import { 
@@ -31,13 +46,14 @@ function normalizeDbId(id: string | number): string | number {
 }
 
 export default function Portal() {
-  const { user, userRole, loading, loginWithEmail, registerWithEmail, logout } = useAuth();
+  const { user, userRole, loading, loginWithEmail, claimAdminAccess, registerWithEmail, logout } = useAuth();
   const navigate = useNavigate();
 
   // Authentication states
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [isRegistering, setIsRegistering] = useState(false);
+  const [needsPasscodeClaim, setNeedsPasscodeClaim] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authSubmitting, setAuthSubmitting] = useState(false);
 
@@ -97,14 +113,19 @@ export default function Portal() {
     let webinarsList: any[] = [];
     try {
       try {
-        const { data, error } = await supabase
-          .from('webinars')
-          .select('*')
-          .order('created_at', { ascending: false });
-        if (error) throw error;
-        webinarsList = data || [];
+        const sqlWebinars = await fetchPublishedWebinars();
+        if (Array.isArray(sqlWebinars) && sqlWebinars.length > 0) {
+          webinarsList = sqlWebinars;
+        } else {
+          const { data, error } = await supabase
+            .from('webinars')
+            .select('*')
+            .order('created_at', { ascending: false });
+          if (error) throw error;
+          webinarsList = data || [];
+        }
       } catch (sErr) {
-        console.warn("Supabase webinars fetch failed, trying Firebase Firestore:", sErr);
+        console.warn("SQL/Supabase webinars fetch failed, trying Firebase Firestore:", sErr);
         anyFailure = true;
         if (!isFirebaseConfigured) throw sErr;
         const webinarsQuery = query(collection(db, 'webinars'));
@@ -131,12 +152,16 @@ export default function Portal() {
     let regList: any[] = [];
     try {
       try {
-        const { data, error } = await supabase
-          .from('webinar_registrations')
-          .select('*')
-          .order('created_at', { ascending: false });
-        if (error) throw error;
-        regList = (data || []).map((r: any) => ({
+        let rows = await fetchPortalRegistrationsFromSql();
+        if (rows === null) {
+          const { data, error } = await supabase
+            .from('webinar_registrations')
+            .select('*')
+            .order('created_at', { ascending: false });
+          if (error) throw error;
+          rows = data || [];
+        }
+        regList = rows.map((r: any) => ({
           id: r.id,
           fullName: r.fullName || r.full_name,
           email: r.email,
@@ -150,7 +175,7 @@ export default function Portal() {
           created_at: r.created_at,
         }));
       } catch (sErr) {
-        console.warn("Supabase webinar registrations fetch failed, trying Firebase Firestore:", sErr);
+        console.warn("SQL/Supabase webinar registrations fetch failed, trying Firebase Firestore:", sErr);
         anyFailure = true;
         if (!isFirebaseConfigured) throw sErr;
         const regSnap = await getDocs(collection(db, 'webinar_registrations'));
@@ -176,12 +201,16 @@ export default function Portal() {
     let partnersList: any[] = [];
     try {
       try {
-        const { data, error } = await supabase
-          .from('partner_applications')
-          .select('*')
-          .order('created_at', { ascending: false });
-        if (error) throw error;
-        partnersList = (data || []).map(p => ({
+        let rows = await fetchPortalPartnersFromSql();
+        if (rows === null) {
+          const { data, error } = await supabase
+            .from('partner_applications')
+            .select('*')
+            .order('created_at', { ascending: false });
+          if (error) throw error;
+          rows = data || [];
+        }
+        partnersList = rows.map(p => ({
           id: p.id,
           orgName: p.orgName || p.org_name || p.company,
           orgType: p.orgType || p.org_type || p.type,
@@ -192,7 +221,7 @@ export default function Portal() {
           status: p.status
         }));
       } catch (sErr) {
-        console.warn("Supabase partner applications fetch failed, trying Firebase Firestore:", sErr);
+        console.warn("SQL/Supabase partner applications fetch failed, trying Firebase Firestore:", sErr);
         anyFailure = true;
         if (!isFirebaseConfigured) throw sErr;
         const partnersSnap = await getDocs(collection(db, 'partner_applications'));
@@ -218,12 +247,16 @@ export default function Portal() {
     let contactsList: any[] = [];
     try {
       try {
-        const { data, error } = await supabase
-          .from('contact_submissions')
-          .select('*')
-          .order('created_at', { ascending: false });
-        if (error) throw error;
-        contactsList = (data || []).map(c => ({
+        let rows = await fetchPortalContactsFromSql();
+        if (rows === null) {
+          const { data, error } = await supabase
+            .from('contact_submissions')
+            .select('*')
+            .order('created_at', { ascending: false });
+          if (error) throw error;
+          rows = data || [];
+        }
+        contactsList = rows.map(c => ({
           id: c.id,
           fullName: c.fullName || c.full_name,
           organization: c.organization,
@@ -233,7 +266,7 @@ export default function Portal() {
           status: c.status
         }));
       } catch (sErr) {
-        console.warn("Supabase contact submissions fetch failed, trying Firebase Firestore:", sErr);
+        console.warn("SQL/Supabase contact submissions fetch failed, trying Firebase Firestore:", sErr);
         anyFailure = true;
         if (!isFirebaseConfigured) throw sErr;
         const contactsSnap = await getDocs(collection(db, 'contact_submissions'));
@@ -259,14 +292,18 @@ export default function Portal() {
     let subList: any[] = [];
     try {
       try {
-        const { data, error } = await supabase
-          .from('subscriptions')
-          .select('*')
-          .order('created_at', { ascending: false });
-        if (error) throw error;
-        subList = data || [];
+        let rows = await fetchPortalSubscriptionsFromSql();
+        if (rows === null) {
+          const { data, error } = await supabase
+            .from('subscriptions')
+            .select('*')
+            .order('created_at', { ascending: false });
+          if (error) throw error;
+          rows = data || [];
+        }
+        subList = rows;
       } catch (sErr) {
-        console.warn("Supabase subscriptions fetch failed, trying Firebase Firestore:", sErr);
+        console.warn("SQL/Supabase subscriptions fetch failed, trying Firebase Firestore:", sErr);
         anyFailure = true;
         if (!isFirebaseConfigured) throw sErr;
         const subSnap = await getDocs(collection(db, 'subscriptions'));
@@ -295,8 +332,18 @@ export default function Portal() {
   useEffect(() => {
     if (user && userRole === 'super_admin') {
       fetchAllData();
+    } else if (!loading) {
+      getAdminAuthStatus()
+        .then((status) => {
+          if (status?.needsClaim) {
+            setNeedsPasscodeClaim(true);
+          } else {
+            setNeedsPasscodeClaim(false);
+          }
+        })
+        .catch(() => {});
     }
-  }, [user, userRole]);
+  }, [user, userRole, loading]);
 
   // Auth Handlers
   const handleAuthSubmit = async (e: React.FormEvent) => {
@@ -306,14 +353,23 @@ export default function Portal() {
     setAuthSubmitting(true);
 
     try {
-      if (isRegistering) {
+      if (needsPasscodeClaim) {
+        await claimAdminAccess(email, password);
+        setNeedsPasscodeClaim(false);
+      } else if (isRegistering) {
         await registerWithEmail(email, password);
       } else {
         await loginWithEmail(email, password);
       }
     } catch (err: any) {
       console.error("Auth action failed:", err);
-      if (err.code === 'auth/user-not-found' || err.code === 'auth/wrong-password' || err.code === 'auth/invalid-credential') {
+      if (err?.needsClaim) {
+        setNeedsPasscodeClaim(true);
+        setAuthError(
+          err.message ||
+            'No preview Super Admin passcode has been initialized yet. Enter an 8+ character passcode below to claim this session.'
+        );
+      } else if (err.code === 'auth/user-not-found' || err.code === 'auth/wrong-password' || err.code === 'auth/invalid-credential') {
         setAuthError("Invalid super admin email or password.");
       } else if (err.code === 'auth/email-already-in-use') {
         setAuthError("Email already registered in system.");
@@ -355,19 +411,22 @@ export default function Portal() {
         }
       }
 
-      // 2. Dual-write to Supabase
+      // 2. Dual-write via SQL Express API + Supabase fallback
       try {
-        const { error: sErr } = await supabase.from('webinars').insert({
-          date: newWebinar.date,
-          track: newWebinar.track,
-          duration: newWebinar.duration,
-          focus: newWebinar.focus,
-          team: newWebinar.team,
-          created_at: new Date().toISOString()
-        });
-        if (sErr) throw sErr;
+        const created = await createWebinarViaSql(newWebinar);
+        if (!created) {
+          const { error: sErr } = await supabase.from('webinars').insert({
+            date: newWebinar.date,
+            track: newWebinar.track,
+            duration: newWebinar.duration,
+            focus: newWebinar.focus,
+            team: newWebinar.team,
+            created_at: new Date().toISOString()
+          });
+          if (sErr) throw sErr;
+        }
       } catch (sErr) {
-        console.warn("Supabase webinar create failed:", sErr);
+        console.warn("SQL/Supabase webinar create failed:", sErr);
       }
 
       // 3. Fallback/Sync to localStorage
@@ -410,13 +469,16 @@ export default function Portal() {
           }
 
           try {
-            const { error: delErr } = await supabase
-              .from('webinars')
-              .delete()
-              .eq('id', normalizeDbId(id));
-            if (delErr) throw delErr;
+            const deletedViaSql = await deleteWebinarViaSql(id);
+            if (!deletedViaSql) {
+              const { error: delErr } = await supabase
+                .from('webinars')
+                .delete()
+                .eq('id', normalizeDbId(id));
+              if (delErr) throw delErr;
+            }
           } catch (sErr) {
-            console.warn("Supabase webinar delete failed:", sErr);
+            console.warn("SQL/Supabase webinar delete failed:", sErr);
           }
 
           try {
@@ -448,15 +510,18 @@ export default function Portal() {
         }
       }
 
-      // 2. Supabase update
+      // 2. SQL API + Supabase update
       try {
-        const { error: updErr } = await supabase
-          .from('partner_applications')
-          .update({ status: newStatus })
-          .eq('id', normalizeDbId(id));
-        if (updErr) throw updErr;
+        const updatedViaSql = await updatePartnerStatusViaSql(id, newStatus);
+        if (!updatedViaSql) {
+          const { error: updErr } = await supabase
+            .from('partner_applications')
+            .update({ status: newStatus })
+            .eq('id', normalizeDbId(id));
+          if (updErr) throw updErr;
+        }
       } catch (sErr) {
-        console.warn("Supabase partner status update failed:", sErr);
+        console.warn("SQL/Supabase partner status update failed:", sErr);
       }
 
       // 3. Sync to localStorage
@@ -495,27 +560,30 @@ export default function Portal() {
             }
           }
 
-      // 2. Supabase delete
-      try {
-        const { error: delErr } = await supabase
-          .from('partner_applications')
-          .delete()
-          .eq('id', normalizeDbId(id));
-        if (delErr) throw delErr;
-      } catch (sErr) {
-        console.warn("Supabase partner delete failed:", sErr);
-      }
+          // 2. SQL API + Supabase delete
+          try {
+            const deletedViaSql = await deletePartnerViaSql(id);
+            if (!deletedViaSql) {
+              const { error: delErr } = await supabase
+                .from('partner_applications')
+                .delete()
+                .eq('id', normalizeDbId(id));
+              if (delErr) throw delErr;
+            }
+          } catch (sErr) {
+            console.warn("SQL/Supabase partner delete failed:", sErr);
+          }
 
-      // 3. Sync to localStorage
-      try {
-        const localPartners = JSON.parse(localStorage.getItem('local_partner_applications') || '[]');
-        const updated = localPartners.filter((p: any) => String(p.id) !== String(id));
-        localStorage.setItem('local_partner_applications', JSON.stringify(updated));
-      } catch (lErr) {
-        console.warn("localStorage partner delete failed:", lErr);
-      }
+          // 3. Sync to localStorage
+          try {
+            const localPartners = JSON.parse(localStorage.getItem('local_partner_applications') || '[]');
+            const updated = localPartners.filter((p: any) => String(p.id) !== String(id));
+            localStorage.setItem('local_partner_applications', JSON.stringify(updated));
+          } catch (lErr) {
+            console.warn("localStorage partner delete failed:", lErr);
+          }
 
-      fetchAllData();
+          fetchAllData();
         } catch (err) {
           console.error("Error deleting partner application:", err);
         }
@@ -537,15 +605,18 @@ export default function Portal() {
         }
       }
 
-      // 2. Supabase update
+      // 2. SQL API + Supabase update
       try {
-        const { error: updErr } = await supabase
-          .from('contact_submissions')
-          .update({ status: nextStatus })
-          .eq('id', normalizeDbId(id));
-        if (updErr) throw updErr;
+        const updatedViaSql = await updateContactStatusViaSql(id, nextStatus);
+        if (!updatedViaSql) {
+          const { error: updErr } = await supabase
+            .from('contact_submissions')
+            .update({ status: nextStatus })
+            .eq('id', normalizeDbId(id));
+          if (updErr) throw updErr;
+        }
       } catch (sErr) {
-        console.warn("Supabase contact status update failed:", sErr);
+        console.warn("SQL/Supabase contact status update failed:", sErr);
       }
 
       // 3. Sync to localStorage
@@ -585,13 +656,16 @@ export default function Portal() {
           }
 
           try {
-            const { error: delErr } = await supabase
-              .from('contact_submissions')
-              .delete()
-              .eq('id', normalizeDbId(id));
-            if (delErr) throw delErr;
+            const deletedViaSql = await deleteContactViaSql(id);
+            if (!deletedViaSql) {
+              const { error: delErr } = await supabase
+                .from('contact_submissions')
+                .delete()
+                .eq('id', normalizeDbId(id));
+              if (delErr) throw delErr;
+            }
           } catch (sErr) {
-            console.warn("Supabase contact delete failed:", sErr);
+            console.warn("SQL/Supabase contact delete failed:", sErr);
           }
 
           try {
@@ -627,13 +701,16 @@ export default function Portal() {
           }
 
           try {
-            const { error: delErr } = await supabase
-              .from('subscriptions')
-              .delete()
-              .eq('id', normalizeDbId(id));
-            if (delErr) throw delErr;
+            const deletedViaSql = await deleteSubscriberViaSql(id);
+            if (!deletedViaSql) {
+              const { error: delErr } = await supabase
+                .from('subscriptions')
+                .delete()
+                .eq('id', normalizeDbId(id));
+              if (delErr) throw delErr;
+            }
           } catch (sErr) {
-            console.warn("Supabase subscription delete failed:", sErr);
+            console.warn("SQL/Supabase subscription delete failed:", sErr);
           }
 
           try {
@@ -740,7 +817,11 @@ export default function Portal() {
                   <ShieldCheck className="w-8 h-8 text-ai-cyan" />
                 </div>
                 <h2 className="text-2xl font-bold text-white mb-1">Super Admin Entry</h2>
-                <p className="text-quantum-silver text-sm mb-8">Access the Neuro AI Development Operational Command Gateway</p>
+                <p className="text-quantum-silver text-sm mb-6">
+                  {needsPasscodeClaim
+                    ? 'Initialize an 8+ character Super Admin passcode for this preview session'
+                    : 'Access the Neuro AI Development Operational Command Gateway'}
+                </p>
 
                 {authError && (
                   <div className="p-4 mb-6 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs text-left flex gap-2 items-start">
@@ -762,10 +843,13 @@ export default function Portal() {
                     />
                   </div>
                   <div>
-                    <label className="text-[10px] font-mono text-quantum-silver uppercase tracking-wider mb-2 block">Security Token (Password)</label>
+                    <label className="text-[10px] font-mono text-quantum-silver uppercase tracking-wider mb-2 block">
+                      {needsPasscodeClaim ? 'New Super Admin Passcode (Min 8 chars)' : 'Security Token (Password)'}
+                    </label>
                     <input 
                       type="password" 
                       required
+                      minLength={needsPasscodeClaim ? 8 : undefined}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="••••••••" 
@@ -778,11 +862,31 @@ export default function Portal() {
                     disabled={authSubmitting}
                     className="w-full mt-6 py-3 bg-white text-midnight-black hover:bg-ai-cyan hover:shadow-[0_0_20px_rgba(0,229,255,0.4)] font-semibold rounded-xl transition-all flex items-center justify-center gap-2 text-sm disabled:opacity-50"
                   >
-                    {authSubmitting ? 'Authenticating...' : isRegistering ? 'Initialize Register' : 'Authenticate Security Cleared Session'}
+                    {authSubmitting
+                      ? 'Authenticating...'
+                      : needsPasscodeClaim
+                        ? 'Initialize Passcode & Enter Portal'
+                        : isRegistering
+                          ? 'Initialize Register'
+                          : 'Authenticate Security Cleared Session'}
                   </button>
                 </form>
 
-                <div className="mt-6 pt-6 border-t border-glass-border/30 flex justify-end text-xs font-mono text-quantum-silver">
+                <div className="mt-6 pt-6 border-t border-glass-border/30 flex justify-between items-center text-xs font-mono text-quantum-silver">
+                  {needsPasscodeClaim ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNeedsPasscodeClaim(false);
+                        setAuthError(null);
+                      }}
+                      className="text-ai-cyan hover:underline"
+                    >
+                      Already configured? Sign In
+                    </button>
+                  ) : (
+                    <span className="text-[11px] text-quantum-silver/70">Server-Verified Gateway</span>
+                  )}
                   <button type="button" onClick={() => navigate('/')} className="hover:text-white transition-colors flex items-center gap-1">
                     <ArrowLeft className="w-3 h-3" /> Exit Gateway
                   </button>
@@ -802,7 +906,7 @@ export default function Portal() {
     <div className="bg-midnight-black text-slate-300 min-h-screen font-sans selection:bg-electric-blue/30 selection:text-white pb-20">
       <Navbar />
 
-      <main className="pt-36 px-6 relative z-10">
+      <main className="pt-28 sm:pt-36 px-4 sm:px-6 relative z-10">
         <div className="max-w-7xl mx-auto">
           
           {/* Dashboard Header */}

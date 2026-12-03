@@ -28,17 +28,58 @@ const initialCandidates: CandidateItem[] = [
 ];
 
 const STATUS_CYCLE: Array<'All' | CandidateStatus> = ['All', 'Interview', 'Reviewing', 'Archived'];
+const CANDIDATES_STORAGE_KEY = 'ngl_recruitment_candidates';
+const SETTINGS_STORAGE_KEY = 'ngl_recruitment_settings';
 
 export default function AdminDashboard() {
   const navigate = useNavigate();
   const { user, userRole, loading } = useAuth();
-  const [candidates, setCandidates] = useState<CandidateItem[]>(initialCandidates);
+  const [candidates, setCandidates] = useState<CandidateItem[]>(() => {
+    try {
+      const raw = localStorage.getItem(CANDIDATES_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {}
+    return initialCandidates;
+  });
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'All' | CandidateStatus>('All');
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
-  const [minAutoScore, setMinAutoScore] = useState(85);
-  const [anonymizeReview, setAnonymizeReview] = useState(true);
+  const [minAutoScore, setMinAutoScore] = useState(() => {
+    try {
+      const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (typeof parsed?.minAutoScore === 'number') return parsed.minAutoScore;
+      }
+    } catch {}
+    return 85;
+  });
+  const [anonymizeReview, setAnonymizeReview] = useState(() => {
+    try {
+      const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (typeof parsed?.anonymizeReview === 'boolean') return parsed.anonymizeReview;
+      }
+    } catch {}
+    return true;
+  });
+
+  React.useEffect(() => {
+    try {
+      localStorage.setItem(CANDIDATES_STORAGE_KEY, JSON.stringify(candidates));
+    } catch {}
+  }, [candidates]);
+
+  React.useEffect(() => {
+    try {
+      localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify({ minAutoScore, anonymizeReview }));
+    } catch {}
+  }, [minAutoScore, anonymizeReview]);
 
   const filteredCandidates = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -47,11 +88,11 @@ export default function AdminDashboard() {
       const matchesSearch =
         !q ||
         c.id.toLowerCase().includes(q) ||
-        c.name.toLowerCase().includes(q) ||
+        (!anonymizeReview && c.name.toLowerCase().includes(q)) ||
         c.role.toLowerCase().includes(q);
       return matchesStatus && matchesSearch;
     });
-  }, [candidates, searchQuery, statusFilter]);
+  }, [candidates, searchQuery, statusFilter, anonymizeReview]);
 
   const handleCycleFilter = () => {
     const idx = STATUS_CYCLE.indexOf(statusFilter);
@@ -70,7 +111,17 @@ export default function AdminDashboard() {
       return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
     const rows = filteredCandidates.map((c) =>
-      [c.id, c.name, c.role, `${c.score}%`, c.match, c.status, c.date].map(escapeCell).join(',')
+      [
+        c.id,
+        anonymizeReview ? `Candidate #${c.id}` : c.name,
+        c.role,
+        `${c.score}%`,
+        c.match,
+        c.status,
+        c.date,
+      ]
+        .map(escapeCell)
+        .join(',')
     );
     const csv = [headers.join(','), ...rows].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -132,7 +183,7 @@ export default function AdminDashboard() {
     <div className="bg-midnight-black text-slate-300 min-h-screen font-sans selection:bg-electric-blue/30 selection:text-white pb-20">
       <Navbar />
 
-      <main className="pt-32 px-6 h-full min-h-screen relative overflow-hidden">
+      <main className="pt-28 sm:pt-32 px-4 sm:px-6 h-full min-h-screen relative overflow-hidden">
         
         {/* Background Grid */}
         <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.01)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.01)_1px,transparent_1px)] bg-[size:40px_40px] pointer-events-none" />
@@ -189,15 +240,15 @@ export default function AdminDashboard() {
                         </span>
                       )}
                     </div>
-                    <div className="flex gap-2">
-                       <div className="relative">
+                    <div className="flex flex-wrap gap-2 w-full sm:w-auto">
+                       <div className="relative flex-1 sm:flex-initial">
                           <Search className="w-4 h-4 text-quantum-silver absolute left-3 top-1/2 -translate-y-1/2" />
                           <input
                             type="text"
                             value={searchQuery}
                             onChange={(e) => setSearchQuery(e.target.value)}
-                            placeholder="Search ID or Name"
-                            className="bg-midnight-black/40 border border-glass-border rounded-lg pl-9 pr-4 py-1.5 text-sm text-white focus:border-ai-cyan/50 outline-none w-48 transition-colors"
+                            placeholder="Search ID or Role"
+                            className="bg-midnight-black/40 border border-glass-border rounded-lg pl-9 pr-4 py-1.5 text-sm text-white focus:border-ai-cyan/50 outline-none w-full sm:w-48 transition-colors"
                           />
                        </div>
                        <button
@@ -236,15 +287,23 @@ export default function AdminDashboard() {
                                 </td>
                              </tr>
                           ) : (
-                             filteredCandidates.map((c) => (
+                             filteredCandidates.map((c) => {
+                                const visibleName = anonymizeReview ? `Candidate #${c.id}` : c.name;
+                                const avatarInitials = anonymizeReview
+                                  ? '--'
+                                  : c.name
+                                      .split(' ')
+                                      .map((n) => n[0])
+                                      .join('');
+                                return (
                                 <tr key={c.id} className="border-b border-glass-border/50 hover:bg-white/5 transition-colors group">
                                    <td className="p-4">
                                       <div className="flex items-center gap-3">
-                                         <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-ai-cyan/20 to-electric-blue/20 border border-electric-blue/30 flex items-center justify-center text-xs text-white font-bold uppercase">
-                                            {c.name.split(' ').map(n => n[0]).join('')}
+                                         <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-ai-cyan/20 to-electric-blue/20 border border-electric-blue/30 flex items-center justify-center text-xs text-white font-bold uppercase shrink-0">
+                                            {avatarInitials}
                                          </div>
                                          <div>
-                                            <div className="text-sm font-medium text-white">{c.name}</div>
+                                            <div className="text-sm font-medium text-white">{visibleName}</div>
                                             <div className="text-xs text-quantum-silver font-mono">{c.id}</div>
                                          </div>
                                       </div>
@@ -304,7 +363,8 @@ export default function AdminDashboard() {
                                       )}
                                    </td>
                                 </tr>
-                             ))
+                                );
+                             })
                           )}
                        </tbody>
                     </table>

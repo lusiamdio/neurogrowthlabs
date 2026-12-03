@@ -91,9 +91,18 @@ export default function TebogoChatbot() {
       }
     }
 
+    let currentUserId: string | null = null;
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      currentUserId = sessionData?.session?.user?.id || null;
+    } catch {
+      currentUserId = null;
+    }
+
     try {
       const { error: msgErr } = await supabase.from('chat_messages').insert({
         session_id: sessionId,
+        ...(currentUserId ? { user_id: currentUserId } : {}),
         role: 'user',
         text: userMessage,
         created_at: new Date().toISOString()
@@ -130,6 +139,7 @@ export default function TebogoChatbot() {
       try {
         const { error: aiErr } = await supabase.from('chat_messages').insert({
           session_id: sessionId,
+          ...(currentUserId ? { user_id: currentUserId } : {}),
           role: 'ai',
           text: aiResponse,
           system_prompt_context: `Current Page URL: ${window.location.href}`,
@@ -153,7 +163,7 @@ export default function TebogoChatbot() {
             animate={{ scale: 1, opacity: 1 }}
             exit={{ scale: 0, opacity: 0 }}
             onClick={() => setIsOpen(true)}
-            className="fixed bottom-6 right-6 w-14 h-14 rounded-full bg-ai-cyan text-midnight-black shadow-[0_0_20px_rgba(0,229,255,0.4)] hover:shadow-[0_0_30px_rgba(0,229,255,0.6)] flex items-center justify-center z-50 transition-shadow"
+            className="fixed bottom-4 right-3 sm:bottom-6 sm:right-6 w-14 h-14 rounded-full bg-ai-cyan text-midnight-black shadow-[0_0_20px_rgba(0,229,255,0.4)] hover:shadow-[0_0_30px_rgba(0,229,255,0.6)] flex items-center justify-center z-50 transition-shadow"
           >
             <Bot className="w-6 h-6" />
           </motion.button>
@@ -167,7 +177,7 @@ export default function TebogoChatbot() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 20, scale: 0.95 }}
             transition={{ type: "spring", stiffness: 300, damping: 25 }}
-            className="fixed bottom-6 right-6 w-80 sm:w-96 h-[500px] max-h-[80vh] bg-midnight-black/95 backdrop-blur-xl border border-glass-border rounded-2xl shadow-2xl flex flex-col z-50 overflow-hidden"
+            className="fixed bottom-4 right-3 sm:bottom-6 sm:right-6 w-[calc(100vw-1.5rem)] sm:w-96 h-[500px] max-h-[80dvh] bg-midnight-black/95 backdrop-blur-xl border border-glass-border rounded-2xl shadow-2xl flex flex-col z-50 overflow-hidden"
           >
             {/* Header */}
             <div className="h-16 border-b border-glass-border flex items-center justify-between px-4 bg-white/5 relative overflow-hidden">

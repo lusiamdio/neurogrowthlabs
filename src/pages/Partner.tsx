@@ -306,7 +306,7 @@ export default function Partner() {
              <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-white/5 border border-white/10 text-quantum-silver text-sm tracking-widest font-mono uppercase mb-6">
                 <Globe className="w-4 h-4 text-ai-cyan" /> Partnership Portal
              </div>
-             <h1 className="text-5xl md:text-7xl font-bold tracking-tighter mb-6 text-white leading-tight">
+             <h1 className="text-4xl sm:text-5xl md:text-7xl font-bold tracking-tighter mb-6 text-white leading-tight">
                Build the Future With <br/>
                <span className="text-transparent bg-clip-text bg-gradient-to-r from-ai-cyan to-violet-glow">Neuro AI Development</span>
              </h1>
@@ -367,7 +367,7 @@ export default function Partner() {
             </div>
 
             {/* Filter Tabs */}
-            <div className="flex bg-white/5 border border-glass-border p-1 rounded-full shrink-0 self-start md:self-auto backdrop-blur-md">
+            <div className="flex flex-wrap gap-1 bg-white/5 border border-glass-border p-1 rounded-2xl sm:rounded-full max-w-full self-start md:self-auto backdrop-blur-md">
               {(['all', 'known', 'unknown'] as const).map((filter) => {
                 const label = filter === 'all' 
                   ? 'All Partners (10)' 
@@ -379,10 +379,10 @@ export default function Partner() {
                   <button
                     key={filter}
                     onClick={() => setCollabFilter(filter)}
-                    className={`px-4 py-2 text-xs font-mono uppercase tracking-wider rounded-full transition-all duration-300 whitespace-nowrap ${
+                    className={`px-3 sm:px-4 py-2 text-xs font-mono uppercase tracking-wider rounded-full transition-all duration-300 whitespace-nowrap ${
                       isActive 
-                        ? 'bg-ai-cyan text-midnight-black font-semibold shadow-[0_0_15px_rgba(0,229,255,0.4)] px-4 py-2' 
-                        : 'text-quantum-silver hover:text-white hover:bg-white/5 px-4 py-2'
+                        ? 'bg-ai-cyan text-midnight-black font-semibold shadow-[0_0_15px_rgba(0,229,255,0.4)]' 
+                        : 'text-quantum-silver hover:text-white hover:bg-white/5'
                     }`}
                   >
                     {label}

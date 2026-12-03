@@ -538,21 +538,21 @@ export default function Webinar() {
                 </p>
 
                 <div className="space-y-4 border-t border-glass-border pt-6 mb-8 text-sm">
-                  <div className="flex justify-between">
-                    <span className="text-quantum-silver">Frequency:</span>
-                    <span className="text-white font-medium">Twice monthly, two weeks apart</span>
+                  <div className="flex justify-between gap-4">
+                    <span className="text-quantum-silver shrink-0">Frequency:</span>
+                    <span className="text-white font-medium text-right">Twice monthly, two weeks apart</span>
                   </div>
-                  <div className="flex justify-between">
-                    <span className="text-quantum-silver">Duration:</span>
-                    <span className="text-white font-medium">1 hour 30 minutes per session</span>
+                  <div className="flex justify-between gap-4">
+                    <span className="text-quantum-silver shrink-0">Duration:</span>
+                    <span className="text-white font-medium text-right">1 hour 30 minutes per session</span>
                   </div>
-                  <div className="flex justify-between">
-                    <span className="text-quantum-silver">Facilitation Team:</span>
-                    <span className="text-white font-medium">2 Speakers + 1 Moderator</span>
+                  <div className="flex justify-between gap-4">
+                    <span className="text-quantum-silver shrink-0">Facilitation Team:</span>
+                    <span className="text-white font-medium text-right">2 Speakers + 1 Moderator</span>
                   </div>
-                  <div className="flex justify-between">
-                    <span className="text-quantum-silver">Platform:</span>
-                    <span className="text-white font-medium">Microsoft Teams</span>
+                  <div className="flex justify-between gap-4">
+                    <span className="text-quantum-silver shrink-0">Platform:</span>
+                    <span className="text-white font-medium text-right">Microsoft Teams</span>
                   </div>
                 </div>
               </div>
@@ -699,22 +699,22 @@ export default function Webinar() {
             </div>
 
             {/* Quick search & filter controls */}
-            <div className="flex flex-col sm:flex-row gap-4 shrink-0">
-              <div className="flex items-center bg-graphite-grey border border-glass-border rounded-full px-4 py-2 text-sm text-white focus-within:border-ai-cyan">
-                <Search className="w-4 h-4 text-quantum-silver mr-2" />
+            <div className="flex flex-col sm:flex-row gap-4 shrink-0 w-full md:w-auto">
+              <div className="flex items-center bg-graphite-grey border border-glass-border rounded-full px-4 py-2 text-sm text-white focus-within:border-ai-cyan flex-1 sm:flex-none">
+                <Search className="w-4 h-4 text-quantum-silver mr-2 shrink-0" />
                 <input 
                   type="text" 
                   placeholder="Search dates, pillars..." 
-                  className="bg-transparent border-none outline-none text-white text-xs w-36 sm:w-48 placeholder:text-gray-500"
+                  className="bg-transparent border-none outline-none text-white text-xs w-full sm:w-48 placeholder:text-gray-500"
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
                 />
               </div>
 
               <div className="flex items-center bg-graphite-grey border border-glass-border rounded-full px-3 py-1">
-                <Filter className="w-3.5 h-3.5 text-quantum-silver mr-2" />
+                <Filter className="w-3.5 h-3.5 text-quantum-silver mr-2 shrink-0" />
                 <select 
-                  className="bg-transparent text-white border-none outline-none text-xs pr-2"
+                  className="bg-transparent text-white border-none outline-none text-xs pr-2 w-full sm:w-auto"
                   value={pillarFilter}
                   onChange={(e) => setPillarFilter(e.target.value)}
                 >
@@ -727,22 +727,22 @@ export default function Webinar() {
           </div>
 
           {/* Track selection tabs */}
-          <div className="flex gap-2 mb-8 bg-graphite-grey/40 p-1 rounded-xl w-fit border border-glass-border">
+          <div className="flex flex-wrap gap-2 mb-8 bg-graphite-grey/40 p-1 rounded-xl w-fit max-w-full border border-glass-border">
             <button 
               onClick={() => setActiveTab('all')}
-              className={`px-5 py-2 rounded-lg text-xs font-semibold tracking-wider transition-all uppercase ${activeTab === 'all' ? 'bg-white text-midnight-black shadow-md' : 'text-quantum-silver hover:text-white'}`}
+              className={`px-4 sm:px-5 py-2 rounded-lg text-xs font-semibold tracking-wider transition-all uppercase ${activeTab === 'all' ? 'bg-white text-midnight-black shadow-md' : 'text-quantum-silver hover:text-white'}`}
             >
               All Tracks
             </button>
             <button 
               onClick={() => setActiveTab('free')}
-              className={`px-5 py-2 rounded-lg text-xs font-semibold tracking-wider transition-all uppercase ${activeTab === 'free' ? 'bg-amber-500/20 text-amber-400 border border-amber-500/30' : 'text-quantum-silver hover:text-white'}`}
+              className={`px-4 sm:px-5 py-2 rounded-lg text-xs font-semibold tracking-wider transition-all uppercase ${activeTab === 'free' ? 'bg-amber-500/20 text-amber-400 border border-amber-500/30' : 'text-quantum-silver hover:text-white'}`}
             >
               Free Webinar Series
             </button>
             <button 
               onClick={() => setActiveTab('paid')}
-              className={`px-5 py-2 rounded-lg text-xs font-semibold tracking-wider transition-all uppercase ${activeTab === 'paid' ? 'bg-electric-blue/20 text-electric-blue border border-electric-blue/30' : 'text-quantum-silver hover:text-white'}`}
+              className={`px-4 sm:px-5 py-2 rounded-lg text-xs font-semibold tracking-wider transition-all uppercase ${activeTab === 'paid' ? 'bg-electric-blue/20 text-electric-blue border border-electric-blue/30' : 'text-quantum-silver hover:text-white'}`}
             >
               Paid Executive Track
             </button>
@@ -915,18 +915,18 @@ export default function Webinar() {
           <div className="bg-graphite-grey/50 backdrop-blur-3xl border border-glass-border rounded-3xl p-8 md:p-12 shadow-2xl">
             
             {/* Track selector switch in Form */}
-            <div className="flex gap-4 p-1.5 bg-midnight-black/60 rounded-2xl w-full mb-10 border border-glass-border">
+            <div className="flex flex-col sm:flex-row gap-2 sm:gap-4 p-1.5 bg-midnight-black/60 rounded-2xl w-full mb-10 border border-glass-border">
               <button 
                 type="button"
                 onClick={() => { setRegistrationTrack('free'); setSubmitted(false); }}
-                className={`flex-1 py-3 rounded-xl text-xs font-bold tracking-wider transition-all uppercase ${registrationTrack === 'free' ? 'bg-amber-500 text-white shadow-lg' : 'text-quantum-silver hover:text-white'}`}
+                className={`flex-1 py-3 px-4 rounded-xl text-xs font-bold tracking-wider transition-all uppercase ${registrationTrack === 'free' ? 'bg-amber-500 text-white shadow-lg' : 'text-quantum-silver hover:text-white'}`}
               >
                 Free Webinar Series
               </button>
               <button 
                 type="button"
                 onClick={() => { setRegistrationTrack('paid'); setSubmitted(false); }}
-                className={`flex-1 py-3 rounded-xl text-xs font-bold tracking-wider transition-all uppercase ${registrationTrack === 'paid' ? 'bg-electric-blue text-white shadow-lg' : 'text-quantum-silver hover:text-white'}`}
+                className={`flex-1 py-3 px-4 rounded-xl text-xs font-bold tracking-wider transition-all uppercase ${registrationTrack === 'paid' ? 'bg-electric-blue text-white shadow-lg' : 'text-quantum-silver hover:text-white'}`}
               >
                 Paid Executive Program
               </button>

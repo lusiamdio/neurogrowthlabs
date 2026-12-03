@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
@@ -13,13 +14,109 @@ const SUPER_ADMIN_EMAILS = new Set([
   'lusimadio12@gmail.com',
 ]);
 
+const RUNTIME_SESSION_SECRET =
+  (process.env.SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
+
+interface ScryptPasscodeRecord {
+  saltHex: string;
+  hashHex: string;
+}
+
+let runtimeClaimedAdminPasscode: ScryptPasscodeRecord | null = null;
+
+function hashPasscodeWithSalt(passcode: string, saltHex = crypto.randomBytes(16).toString('hex')): ScryptPasscodeRecord {
+  const derived = crypto.scryptSync(passcode, saltHex, 64);
+  return {
+    saltHex,
+    hashHex: derived.toString('hex'),
+  };
+}
+
+function verifyPasscodeRecord(passcode: string, record: ScryptPasscodeRecord): boolean {
+  const candidate = crypto.scryptSync(passcode, record.saltHex, 64);
+  const expected = Buffer.from(record.hashHex, 'hex');
+  if (candidate.length !== expected.length) return false;
+  return crypto.timingSafeEqual(candidate, expected);
+}
+
+function getEnvAdminPasscode(): string {
+  return (process.env.ADMIN_ACCESS_PASSCODE || '').trim();
+}
+
+function signAdminSessionToken(email: string): string {
+  const payload = {
+    sub: email.trim().toLowerCase(),
+    role: 'super_admin' as const,
+    exp: Date.now() + 12 * 60 * 60 * 1000,
+  };
+  const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const signature = crypto
+    .createHmac('sha256', RUNTIME_SESSION_SECRET)
+    .update(encodedPayload)
+    .digest('base64url');
+  return `${encodedPayload}.${signature}`;
+}
+
+export function verifySignedAdminToken(token: string): { email: string; role: 'super_admin' } | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encodedPayload, providedSig] = parts;
+  if (!encodedPayload || !providedSig) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', RUNTIME_SESSION_SECRET)
+    .update(encodedPayload)
+    .digest('base64url');
+
+  const sigA = Buffer.from(providedSig, 'utf8');
+  const sigB = Buffer.from(expectedSig, 'utf8');
+  if (sigA.length !== sigB.length || !crypto.timingSafeEqual(sigA, sigB)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(encodedPayload, 'base64url').toString('utf8'));
+    if (
+      parsed &&
+      typeof parsed.sub === 'string' &&
+      parsed.role === 'super_admin' &&
+      typeof parsed.exp === 'number' &&
+      parsed.exp > Date.now() &&
+      SUPER_ADMIN_EMAILS.has(parsed.sub.toLowerCase())
+    ) {
+      return { email: parsed.sub.toLowerCase(), role: 'super_admin' };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function isPrivateOrLocalHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return (
+    lower === 'localhost' ||
+    lower === '::1' ||
+    lower === '[::1]' ||
+    lower.startsWith('127.') ||
+    lower.startsWith('10.') ||
+    lower.startsWith('169.254.') ||
+    lower.startsWith('192.168.') ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(lower)
+  );
+}
+
 function resolveSupabaseUrl(): string {
   const raw = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '';
   const cleaned = raw.trim().replace(/^['"]|['"]$/g, '');
   if (!cleaned) return FALLBACK_SUPABASE_URL;
   try {
     const parsed = new URL(cleaned);
-    if (parsed.protocol === 'https:' && !parsed.hostname.endsWith('google.com')) {
+    if (
+      parsed.protocol === 'https:' &&
+      !parsed.hostname.endsWith('google.com') &&
+      !isPrivateOrLocalHostname(parsed.hostname)
+    ) {
       return parsed.origin;
     }
   } catch {
@@ -71,12 +168,64 @@ function cleanText(value: unknown, maxLen = 4000): string {
   return value.trim().slice(0, maxLen);
 }
 
-function normalizeId(rawId: string): string | number {
-  const numeric = Number(rawId);
-  if (Number.isInteger(numeric) && String(numeric) === rawId) {
-    return numeric;
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function parseValidRecordId(rawId: string): string | number | null {
+  const trimmed = rawId.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const numeric = Number(trimmed);
+    if (Number.isSafeInteger(numeric) && numeric > 0) {
+      return numeric;
+    }
+    return null;
   }
-  return rawId;
+  if (UUID_REGEX.test(trimmed)) {
+    return trimmed.toLowerCase();
+  }
+  return null;
+}
+
+export async function verifyBearerSubject(token: string): Promise<{
+  email: string;
+  userId?: string;
+  isAdmin: boolean;
+} | null> {
+  if (!token) return null;
+
+  const signedAdmin = verifySignedAdminToken(token);
+  if (signedAdmin) {
+    return {
+      email: signedAdmin.email,
+      userId: 'super-admin-session',
+      isAdmin: true,
+    };
+  }
+
+  try {
+    const client = getSqlClient();
+    const { data, error } = await client.auth.getUser(token);
+    if (error || !data.user) return null;
+    const email = (data.user.email || '').trim().toLowerCase();
+    let isAdmin = SUPER_ADMIN_EMAILS.has(email);
+
+    if (!isAdmin) {
+      const scopedClient = getSqlClient(token);
+      const { data: userRow } = await scopedClient
+        .from('users')
+        .select('role')
+        .eq('id', data.user.id)
+        .maybeSingle();
+      isAdmin = userRow?.role === 'admin' || userRow?.role === 'super_admin';
+    }
+
+    return {
+      email,
+      userId: data.user.id,
+      isAdmin,
+    };
+  } catch {
+    return null;
+  }
 }
 
 async function requireAuthenticatedUser(req: Request, res: Response) {
@@ -94,11 +243,25 @@ async function requireAuthenticatedUser(req: Request, res: Response) {
   return { user: data.user, token };
 }
 
-async function requireAdminAuth(req: Request, res: Response): Promise<string | null> {
+interface AdminAuthContext {
+  authMode: 'supabase' | 'server_admin';
+  supabaseToken?: string;
+  email: string;
+}
+
+async function requireAdminAuth(req: Request, res: Response): Promise<AdminAuthContext | null> {
   const token = getBearerToken(req);
   if (!token) {
     res.status(401).json({ error: 'Bearer authorization token is required for admin SQL operations.' });
     return null;
+  }
+
+  const signedAdmin = verifySignedAdminToken(token);
+  if (signedAdmin) {
+    return {
+      authMode: 'server_admin',
+      email: signedAdmin.email,
+    };
   }
 
   const client = getSqlClient();
@@ -110,7 +273,11 @@ async function requireAdminAuth(req: Request, res: Response): Promise<string | n
 
   const email = (data.user.email || '').trim().toLowerCase();
   if (SUPER_ADMIN_EMAILS.has(email)) {
-    return token;
+    return {
+      authMode: 'supabase',
+      supabaseToken: token,
+      email,
+    };
   }
 
   const scopedClient = getSqlClient(token);
@@ -121,7 +288,11 @@ async function requireAdminAuth(req: Request, res: Response): Promise<string | n
     .maybeSingle();
 
   if (userRow?.role === 'admin' || userRow?.role === 'super_admin') {
-    return token;
+    return {
+      authMode: 'supabase',
+      supabaseToken: token,
+      email,
+    };
   }
 
   res.status(403).json({ error: 'Super Admin or Admin privileges are required.' });
@@ -134,6 +305,95 @@ function loadSchemaSql(): string {
 }
 
 export const sqlBackendRouter = Router();
+
+// 0. Server-Verified Super Admin Emergency/Preview Auth Endpoints
+sqlBackendRouter.get('/admin/auth/status', (_req, res) => {
+  const envConfigured = Boolean(getEnvAdminPasscode());
+  const claimed = Boolean(runtimeClaimedAdminPasscode);
+  res.json({
+    envConfigured,
+    claimed,
+    ready: envConfigured || claimed,
+    needsClaim: !envConfigured && !claimed,
+  });
+});
+
+sqlBackendRouter.post('/admin/auth/claim', (req, res) => {
+  const envPasscode = getEnvAdminPasscode();
+  if (envPasscode || runtimeClaimedAdminPasscode) {
+    res.status(409).json({ error: 'Super Admin passcode is already configured.' });
+    return;
+  }
+
+  const cleanEmail = cleanText(req.body?.email, 200).toLowerCase();
+  const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode : '';
+
+  if (!SUPER_ADMIN_EMAILS.has(cleanEmail)) {
+    res.status(403).json({ error: 'Email is not authorized for Super Admin privileges.' });
+    return;
+  }
+  if (passcode.trim().length < 8) {
+    res.status(400).json({ error: 'Super Admin passcode must be at least 8 characters.' });
+    return;
+  }
+
+  runtimeClaimedAdminPasscode = hashPasscodeWithSalt(passcode);
+  const token = signAdminSessionToken(cleanEmail);
+  res.status(201).json({
+    token,
+    user: {
+      uid: 'super-admin-session',
+      id: 'super-admin-session',
+      email: cleanEmail,
+      displayName: 'Mr. Lusimanadio Soki Simao, MBA',
+      country: 'South Africa',
+      role: 'super_admin',
+    },
+  });
+});
+
+sqlBackendRouter.post('/admin/auth/login', (req, res) => {
+  const cleanEmail = cleanText(req.body?.email, 200).toLowerCase();
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+  if (!SUPER_ADMIN_EMAILS.has(cleanEmail)) {
+    res.status(401).json({ error: 'Invalid super admin credentials.' });
+    return;
+  }
+
+  const envPasscode = getEnvAdminPasscode();
+  if (envPasscode) {
+    const record = hashPasscodeWithSalt(envPasscode, 'neuroai-static-env-compare');
+    if (!verifyPasscodeRecord(password, record)) {
+      res.status(401).json({ error: 'Invalid super admin credentials.' });
+      return;
+    }
+  } else if (runtimeClaimedAdminPasscode) {
+    if (!verifyPasscodeRecord(password, runtimeClaimedAdminPasscode)) {
+      res.status(401).json({ error: 'Invalid super admin credentials.' });
+      return;
+    }
+  } else {
+    res.status(409).json({
+      error: 'No Super Admin fallback passcode has been initialized yet. Initialize one for this preview session.',
+      needsClaim: true,
+    });
+    return;
+  }
+
+  const token = signAdminSessionToken(cleanEmail);
+  res.json({
+    token,
+    user: {
+      uid: 'super-admin-session',
+      id: 'super-admin-session',
+      email: cleanEmail,
+      displayName: 'Mr. Lusimanadio Soki Simao, MBA',
+      country: 'South Africa',
+      role: 'super_admin',
+    },
+  });
+});
 
 // 1. SQL Backend Health & Capability Probe
 sqlBackendRouter.get('/health', async (_req, res) => {
@@ -247,9 +507,9 @@ sqlBackendRouter.post('/subscriptions', async (req, res) => {
 });
 
 sqlBackendRouter.get('/subscriptions', async (req, res) => {
-  const token = await requireAdminAuth(req, res);
-  if (!token) return;
-  const client = getSqlClient(token);
+  const authCtx = await requireAdminAuth(req, res);
+  if (!authCtx) return;
+  const client = getSqlClient(authCtx.supabaseToken);
   const { data, error } = await client
     .from('subscriptions')
     .select('*')
@@ -263,13 +523,18 @@ sqlBackendRouter.get('/subscriptions', async (req, res) => {
 });
 
 sqlBackendRouter.delete('/subscriptions/:id', async (req, res) => {
-  const token = await requireAdminAuth(req, res);
-  if (!token) return;
-  const client = getSqlClient(token);
+  const authCtx = await requireAdminAuth(req, res);
+  if (!authCtx) return;
+  const validId = parseValidRecordId(req.params.id);
+  if (validId === null) {
+    res.status(400).json({ error: 'Invalid subscription identifier.' });
+    return;
+  }
+  const client = getSqlClient(authCtx.supabaseToken);
   const { error } = await client
     .from('subscriptions')
     .delete()
-    .eq('id', normalizeId(req.params.id));
+    .eq('id', validId);
 
   if (error) {
     res.status(502).json({ error: error.message });
@@ -333,9 +598,9 @@ sqlBackendRouter.post('/contact-submissions', async (req, res) => {
 });
 
 sqlBackendRouter.get('/contact-submissions', async (req, res) => {
-  const token = await requireAdminAuth(req, res);
-  if (!token) return;
-  const client = getSqlClient(token);
+  const authCtx = await requireAdminAuth(req, res);
+  if (!authCtx) return;
+  const client = getSqlClient(authCtx.supabaseToken);
   const { data, error } = await client
     .from('contact_submissions')
     .select('*')
@@ -349,19 +614,24 @@ sqlBackendRouter.get('/contact-submissions', async (req, res) => {
 });
 
 sqlBackendRouter.patch('/contact-submissions/:id', async (req, res) => {
-  const token = await requireAdminAuth(req, res);
-  if (!token) return;
+  const authCtx = await requireAdminAuth(req, res);
+  if (!authCtx) return;
+  const validId = parseValidRecordId(req.params.id);
+  if (validId === null) {
+    res.status(400).json({ error: 'Invalid contact submission identifier.' });
+    return;
+  }
   const status = cleanText(req.body?.status, 24);
   if (!['unread', 'read', 'archived'].includes(status)) {
     res.status(400).json({ error: 'Status must be unread, read, or archived.' });
     return;
   }
 
-  const client = getSqlClient(token);
+  const client = getSqlClient(authCtx.supabaseToken);
   const { data, error } = await client
     .from('contact_submissions')
     .update({ status })
-    .eq('id', normalizeId(req.params.id))
+    .eq('id', validId)
     .select()
     .maybeSingle();
 
@@ -373,13 +643,18 @@ sqlBackendRouter.patch('/contact-submissions/:id', async (req, res) => {
 });
 
 sqlBackendRouter.delete('/contact-submissions/:id', async (req, res) => {
-  const token = await requireAdminAuth(req, res);
-  if (!token) return;
-  const client = getSqlClient(token);
+  const authCtx = await requireAdminAuth(req, res);
+  if (!authCtx) return;
+  const validId = parseValidRecordId(req.params.id);
+  if (validId === null) {
+    res.status(400).json({ error: 'Invalid contact submission identifier.' });
+    return;
+  }
+  const client = getSqlClient(authCtx.supabaseToken);
   const { error } = await client
     .from('contact_submissions')
     .delete()
-    .eq('id', normalizeId(req.params.id));
+    .eq('id', validId);
 
   if (error) {
     res.status(502).json({ error: error.message });
@@ -436,9 +711,9 @@ sqlBackendRouter.post('/partner-applications', async (req, res) => {
 });
 
 sqlBackendRouter.get('/partner-applications', async (req, res) => {
-  const token = await requireAdminAuth(req, res);
-  if (!token) return;
-  const client = getSqlClient(token);
+  const authCtx = await requireAdminAuth(req, res);
+  if (!authCtx) return;
+  const client = getSqlClient(authCtx.supabaseToken);
   const { data, error } = await client
     .from('partner_applications')
     .select('*')
@@ -452,19 +727,24 @@ sqlBackendRouter.get('/partner-applications', async (req, res) => {
 });
 
 sqlBackendRouter.patch('/partner-applications/:id', async (req, res) => {
-  const token = await requireAdminAuth(req, res);
-  if (!token) return;
+  const authCtx = await requireAdminAuth(req, res);
+  if (!authCtx) return;
+  const validId = parseValidRecordId(req.params.id);
+  if (validId === null) {
+    res.status(400).json({ error: 'Invalid partner application identifier.' });
+    return;
+  }
   const status = cleanText(req.body?.status, 32);
   if (!['pending', 'Pending', 'approved', 'Approved', 'rejected', 'Rejected', 'in_review'].includes(status)) {
     res.status(400).json({ error: 'Unsupported partner status value.' });
     return;
   }
 
-  const client = getSqlClient(token);
+  const client = getSqlClient(authCtx.supabaseToken);
   const { data, error } = await client
     .from('partner_applications')
     .update({ status })
-    .eq('id', normalizeId(req.params.id))
+    .eq('id', validId)
     .select()
     .maybeSingle();
 
@@ -476,13 +756,18 @@ sqlBackendRouter.patch('/partner-applications/:id', async (req, res) => {
 });
 
 sqlBackendRouter.delete('/partner-applications/:id', async (req, res) => {
-  const token = await requireAdminAuth(req, res);
-  if (!token) return;
-  const client = getSqlClient(token);
+  const authCtx = await requireAdminAuth(req, res);
+  if (!authCtx) return;
+  const validId = parseValidRecordId(req.params.id);
+  if (validId === null) {
+    res.status(400).json({ error: 'Invalid partner application identifier.' });
+    return;
+  }
+  const client = getSqlClient(authCtx.supabaseToken);
   const { error } = await client
     .from('partner_applications')
     .delete()
-    .eq('id', normalizeId(req.params.id));
+    .eq('id', validId);
 
   if (error) {
     res.status(502).json({ error: error.message });
@@ -508,8 +793,8 @@ sqlBackendRouter.get('/webinars', async (_req, res) => {
 });
 
 sqlBackendRouter.post('/webinars', async (req, res) => {
-  const token = await requireAdminAuth(req, res);
-  if (!token) return;
+  const authCtx = await requireAdminAuth(req, res);
+  if (!authCtx) return;
   const date = cleanText(req.body?.date, 120);
   const focus = cleanText(req.body?.focus, 200);
   if (!date || !focus) {
@@ -517,7 +802,7 @@ sqlBackendRouter.post('/webinars', async (req, res) => {
     return;
   }
 
-  const client = getSqlClient(token);
+  const client = getSqlClient(authCtx.supabaseToken);
   const { data, error } = await client
     .from('webinars')
     .insert({
@@ -539,13 +824,18 @@ sqlBackendRouter.post('/webinars', async (req, res) => {
 });
 
 sqlBackendRouter.delete('/webinars/:id', async (req, res) => {
-  const token = await requireAdminAuth(req, res);
-  if (!token) return;
-  const client = getSqlClient(token);
+  const authCtx = await requireAdminAuth(req, res);
+  if (!authCtx) return;
+  const validId = parseValidRecordId(req.params.id);
+  if (validId === null) {
+    res.status(400).json({ error: 'Invalid webinar identifier.' });
+    return;
+  }
+  const client = getSqlClient(authCtx.supabaseToken);
   const { error } = await client
     .from('webinars')
     .delete()
-    .eq('id', normalizeId(req.params.id));
+    .eq('id', validId);
 
   if (error) {
     res.status(502).json({ error: error.message });
@@ -603,9 +893,9 @@ sqlBackendRouter.post('/webinar-registrations', async (req, res) => {
 });
 
 sqlBackendRouter.get('/webinar-registrations', async (req, res) => {
-  const token = await requireAdminAuth(req, res);
-  if (!token) return;
-  const client = getSqlClient(token);
+  const authCtx = await requireAdminAuth(req, res);
+  if (!authCtx) return;
+  const client = getSqlClient(authCtx.supabaseToken);
   const { data, error } = await client
     .from('webinar_registrations')
     .select('*')
@@ -702,6 +992,45 @@ sqlBackendRouter.post('/academy/reviews', async (req, res) => {
   res.status(201).json({ review: data });
 });
 
+sqlBackendRouter.post('/academy/reviews/:id/helpful', async (req, res) => {
+  const validId = parseValidRecordId(req.params.id);
+  if (validId === null || typeof validId !== 'string') {
+    res.status(400).json({ error: 'Valid UUID review identifier is required.' });
+    return;
+  }
+  const action = cleanText(req.body?.action, 16) || 'increment';
+  if (!['increment', 'decrement'].includes(action)) {
+    res.status(400).json({ error: 'action must be increment or decrement.' });
+    return;
+  }
+
+  const token = getBearerToken(req);
+  const client = getSqlClient(token || undefined);
+  const { data: existing, error: readErr } = await client
+    .from('course_reviews')
+    .select('id, helpful_count')
+    .eq('id', validId)
+    .maybeSingle();
+
+  if (readErr || !existing) {
+    res.json({ updated: false });
+    return;
+  }
+
+  const delta = action === 'decrement' ? -1 : 1;
+  const nextCount = Math.max(0, Number(existing.helpful_count || 0) + delta);
+  const { error: updErr } = await client
+    .from('course_reviews')
+    .update({ helpful_count: nextCount })
+    .eq('id', validId);
+
+  if (updErr) {
+    res.json({ updated: false, helpfulCount: existing.helpful_count });
+    return;
+  }
+  res.json({ updated: true, helpfulCount: nextCount });
+});
+
 sqlBackendRouter.get('/academy/enrollments', async (req, res) => {
   const auth = await requireAuthenticatedUser(req, res);
   if (!auth) return;
@@ -733,8 +1062,13 @@ sqlBackendRouter.post('/academy/enrollments', async (req, res) => {
 
   const progressRaw = Number(req.body?.progress ?? 0);
   const progress = Number.isFinite(progressRaw) ? Math.min(100, Math.max(0, Number(progressRaw.toFixed(2)))) : 0;
-  const completedLectures = Array.isArray(req.body?.completedLectures ?? req.body?.completed_lectures)
-    ? (req.body?.completedLectures ?? req.body?.completed_lectures).slice(0, 200)
+  const rawLectures = req.body?.completedLectures ?? req.body?.completed_lectures;
+  const completedLectures = Array.isArray(rawLectures)
+    ? rawLectures
+        .filter((x: unknown): x is string => typeof x === 'string')
+        .map((x) => cleanText(x, 120))
+        .filter(Boolean)
+        .slice(0, 200)
     : [];
 
   const client = getSqlClient(auth.token);
@@ -761,6 +1095,24 @@ sqlBackendRouter.post('/academy/enrollments', async (req, res) => {
     return;
   }
   res.status(200).json({ enrollment: data });
+});
+
+sqlBackendRouter.get('/academy/certificates', async (req, res) => {
+  const auth = await requireAuthenticatedUser(req, res);
+  if (!auth) return;
+
+  const client = getSqlClient(auth.token);
+  const { data, error } = await client
+    .from('certificates')
+    .select('*')
+    .eq('user_id', auth.user.id)
+    .order('issued_at', { ascending: false });
+
+  if (error) {
+    res.status(502).json({ error: error.message });
+    return;
+  }
+  res.json({ data: data || [] });
 });
 
 sqlBackendRouter.post('/academy/certificates', async (req, res) => {
@@ -851,7 +1203,7 @@ sqlBackendRouter.post('/academy/notifications', async (req, res) => {
     course_code: cleanText(req.body?.courseCode ?? req.body?.course_code, 80) || null,
     course_title: cleanText(req.body?.courseTitle ?? req.body?.course_title, 300) || null,
     status: cleanText(req.body?.status, 32) || 'simulated',
-    provider: cleanText(req.body?.provider, 80) || 'sendgrid-api',
+    provider: cleanText(req.body?.provider, 80) || 'postmark-api',
   });
 
   if (error) {

@@ -18,6 +18,17 @@ import {
   fetchUserEnrollmentsFromSql,
   syncCourseEnrollmentToSql,
 } from '../services/sqlApiClient';
+import {
+  getLearnerScopeKey,
+  readScopedCompletedModules,
+  readScopedDownloadedPapers,
+  readScopedEnrolledCourses,
+  readScopedExamScores,
+  writeScopedCompletedModules,
+  writeScopedDownloadedPapers,
+  writeScopedEnrolledCourses,
+  writeScopedExamScores,
+} from '../utils/learnerStorage';
 import heroDatacenterImg from '../assets/images/academy_hero_datacenter_1794212199298.jpg';
 import { 
   ShieldCheck, BookOpen, Download, Award, CheckCircle, 
@@ -68,67 +79,62 @@ export default function Academy() {
   const [expandedPaperId, setExpandedPaperId] = useState<string | null>(null);
   const [expandedBibtexId, setExpandedBibtexId] = useState<string | null>(null);
 
-  // Enrolled courses state (persisted per user in localStorage + state)
-  const [enrolledCourseIds, setEnrolledCourseIds] = useState<string[]>(() => {
-    try {
-      const stored = localStorage.getItem('ngl_enrolled_courses');
-      return stored ? JSON.parse(stored) : [];
-    } catch {
-      return [];
-    }
-  });
+  const userScope = getLearnerScopeKey(user);
+
+  // Enrolled courses state (scoped strictly per signed-in user)
+  const [enrolledCourseIds, setEnrolledCourseIds] = useState<string[]>(() =>
+    readScopedEnrolledCourses(userScope)
+  );
 
   // Completed modules tracking { [courseId]: string[] of completed moduleIds }
-  const [completedModulesByCourse, setCompletedModulesByCourse] = useState<Record<string, string[]>>(() => {
-    try {
-      const stored = localStorage.getItem('ngl_completed_modules');
-      return stored ? JSON.parse(stored) : {};
-    } catch {
-      return {};
-    }
-  });
+  const [completedModulesByCourse, setCompletedModulesByCourse] = useState<Record<string, string[]>>(() =>
+    readScopedCompletedModules(userScope)
+  );
 
   // Passed assignment scores { [courseId]: number }
-  const [courseExamScores, setCourseExamScores] = useState<Record<string, number>>(() => {
-    try {
-      const stored = localStorage.getItem('ngl_course_exam_scores');
-      return stored ? JSON.parse(stored) : {};
-    } catch {
-      return {};
-    }
-  });
+  const [courseExamScores, setCourseExamScores] = useState<Record<string, number>>(() =>
+    readScopedExamScores(userScope)
+  );
 
   // Downloaded papers tracker
-  const [downloadedPaperIds, setDownloadedPaperIds] = useState<string[]>(() => {
-    try {
-      const stored = localStorage.getItem('ngl_downloaded_papers');
-      return stored ? JSON.parse(stored) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [downloadedPaperIds, setDownloadedPaperIds] = useState<string[]>(() =>
+    readScopedDownloadedPapers(userScope)
+  );
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   // Live course ratings stats map
   const [courseStatsMap, setCourseStatsMap] = useState<Record<string, { averageRating: number; totalCount: number }>>({});
 
-  // Sync state to localStorage
+  // Re-load scoped learner state whenever active account changes or logs out
   useEffect(() => {
-    localStorage.setItem('ngl_enrolled_courses', JSON.stringify(enrolledCourseIds));
-  }, [enrolledCourseIds]);
+    const syncScopeFromStorage = () => {
+      setEnrolledCourseIds(readScopedEnrolledCourses(userScope));
+      setCompletedModulesByCourse(readScopedCompletedModules(userScope));
+      setCourseExamScores(readScopedExamScores(userScope));
+      setDownloadedPaperIds(readScopedDownloadedPapers(userScope));
+    };
+    syncScopeFromStorage();
+    window.addEventListener('ngl_auth_changed', syncScopeFromStorage);
+    return () => window.removeEventListener('ngl_auth_changed', syncScopeFromStorage);
+  }, [userScope]);
+
+  // Sync state to user-scoped localStorage
+  useEffect(() => {
+    writeScopedEnrolledCourses(userScope, enrolledCourseIds);
+  }, [userScope, enrolledCourseIds]);
 
   useEffect(() => {
-    localStorage.setItem('ngl_completed_modules', JSON.stringify(completedModulesByCourse));
-  }, [completedModulesByCourse]);
+    writeScopedCompletedModules(userScope, completedModulesByCourse);
+  }, [userScope, completedModulesByCourse]);
 
   useEffect(() => {
-    localStorage.setItem('ngl_course_exam_scores', JSON.stringify(courseExamScores));
-  }, [courseExamScores]);
+    writeScopedExamScores(userScope, courseExamScores);
+  }, [userScope, courseExamScores]);
 
   useEffect(() => {
-    localStorage.setItem('ngl_downloaded_papers', JSON.stringify(downloadedPaperIds));
-  }, [downloadedPaperIds]);
+    writeScopedDownloadedPapers(userScope, downloadedPaperIds);
+  }, [userScope, downloadedPaperIds]);
 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -250,9 +256,9 @@ export default function Academy() {
         completedLectures: completedModulesByCourse[course.id] || [],
       }).catch(() => {});
       
-      // Dispatch SendGrid email notification
+      // Dispatch Postmark email notification
       sendCourseEnrollmentNotification({ user, course }).then(() => {
-        showToast(`📧 Enrollment confirmation email dispatched to ${user.email} via SendGrid!`);
+        showToast(`📧 Enrollment confirmation email dispatched to ${user.email} via Postmark!`);
       }).catch(err => console.warn('Notification err:', err));
     }
 
@@ -323,9 +329,9 @@ export default function Academy() {
             initial={{ opacity: 0, y: -20, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -20, scale: 0.95 }}
-            className="fixed top-24 z-50 left-1/2 -translate-x-1/2 px-5 py-2.5 rounded-lg bg-ai-cyan text-midnight-black font-semibold text-xs shadow-[0_4px_20px_rgba(0,229,255,0.4)] flex items-center gap-2 border border-white/20"
+            className="fixed top-24 z-50 left-1/2 -translate-x-1/2 w-max max-w-[calc(100vw-2rem)] px-4 sm:px-5 py-2.5 rounded-lg bg-ai-cyan text-midnight-black font-semibold text-xs shadow-[0_4px_20px_rgba(0,229,255,0.4)] flex items-center gap-2 border border-white/20"
           >
-            <CheckCircle className="w-4 h-4" />
+            <CheckCircle className="w-4 h-4 shrink-0" />
             <span>{toastMessage}</span>
           </motion.div>
         )}
@@ -334,11 +340,11 @@ export default function Academy() {
       {/* ======================================================== */}
       {/* TOP NAVIGATION HEADER WITH GLOBAL SEARCH BAR             */}
       {/* ======================================================== */}
-      <header className="pt-24 pb-4 px-6 bg-[#0c1018]/95 backdrop-blur-xl sticky top-0 z-30 shadow-md">
+      <header className="pt-24 pb-4 px-4 sm:px-6 bg-[#0c1018]/95 backdrop-blur-xl sticky top-0 z-30 shadow-md">
         <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-4">
           
           {/* Breadcrumb & Brand Category */}
-          <div className="flex items-center gap-2 text-xs text-slate-400 w-full md:w-auto">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 w-full md:w-auto">
             <button type="button" className="hover:text-white cursor-pointer" onClick={() => navigate('/')}>Neuro AI Development</button>
             <span aria-hidden="true">/</span>
             <span className="text-white font-medium">Academy</span>
@@ -379,13 +385,13 @@ export default function Academy() {
       </header>
 
       {/* Two-Zone Hero Section */}
-      <section className="relative py-10 lg:py-14 px-6 bg-gradient-to-b from-[#0c1018] to-[#080b11]">
+      <section className="relative py-10 lg:py-14 px-4 sm:px-6 bg-gradient-to-b from-[#0c1018] to-[#080b11]">
         <div className="max-w-7xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
           
           {/* Left Hero Narrative */}
           <div className="lg:col-span-7 space-y-4">
             <div className="flex items-center gap-2 text-xs font-mono text-ai-cyan">
-              <ShieldCheck className="w-4 h-4" />
+              <ShieldCheck className="w-4 h-4 shrink-0" />
               <span>SOVEREIGN AFRICAN INTELLIGENCE ACADEMY · MICROSOFT LEARN STANDARD</span>
             </div>
 
@@ -398,7 +404,7 @@ export default function Academy() {
             </p>
 
             {/* Quick stats strip */}
-            <div className="pt-4 grid grid-cols-3 gap-3 text-xs">
+            <div className="pt-4 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
               <div>
                 <p className="font-bold text-white text-base">Curriculum Modules</p>
                 <p className="text-slate-400">With 5 YouTube masterclasses each</p>
@@ -448,7 +454,7 @@ export default function Academy() {
       </section>
 
       {/* Main Academy Body: Left Sidebar + Right Course Listings */}
-      <div className="max-w-7xl mx-auto px-6 py-8 flex-1 w-full">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 flex-1 w-full">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
           
           {/* ======================================================== */}
@@ -596,7 +602,7 @@ export default function Academy() {
 
             {/* Segmented Tab Navigation */}
             <div className="flex items-center justify-between flex-wrap gap-4 pb-3">
-              <div className="flex items-center gap-1.5 p-1 bg-white/[0.03] rounded-lg">
+              <div className="flex flex-wrap items-center gap-1.5 p-1 bg-white/[0.03] rounded-lg max-w-full">
                 <button
                   onClick={() => setActiveTab('courses')}
                   className={`px-4 py-1.5 text-xs font-semibold rounded-md transition-colors flex items-center gap-1.5 ${
@@ -911,11 +917,11 @@ export default function Academy() {
                           </button>
                         </div>
 
-                        <div className="grid grid-cols-3 gap-2">
+                        <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
                           <button
                             type="button"
                             onClick={() => navigate(`/research/${paper.id}`)}
-                            className="h-9 px-3 rounded-lg text-xs font-semibold bg-white text-[#080b11] light:bg-stone-900 light:text-white hover:bg-[#c5a059] hover:text-[#080b11] transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                            className="h-9 px-2 sm:px-3 rounded-lg text-xs font-semibold bg-white text-[#080b11] light:bg-stone-900 light:text-white hover:bg-[#c5a059] hover:text-[#080b11] transition-colors flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap cursor-pointer"
                           >
                             <BookOpen className="w-3.5 h-3.5 shrink-0" />
                             <span>Read</span>
@@ -924,7 +930,7 @@ export default function Academy() {
                           <button
                             type="button"
                             onClick={() => navigate(`/research/${paper.id}?tab=tables`)}
-                            className="h-9 px-3 rounded-lg text-xs font-semibold bg-white/[0.05] light:bg-stone-100 hover:bg-white/[0.1] light:hover:bg-stone-200 text-slate-200 light:text-stone-800 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                            className="h-9 px-2 sm:px-3 rounded-lg text-xs font-semibold bg-white/[0.05] light:bg-stone-100 hover:bg-white/[0.1] light:hover:bg-stone-200 text-slate-200 light:text-stone-800 transition-colors flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap cursor-pointer"
                           >
                             <Table2 className="w-3.5 h-3.5 text-[#c5a059] shrink-0" />
                             <span>Tables</span>
@@ -933,7 +939,7 @@ export default function Academy() {
                           <button
                             type="button"
                             onClick={() => handleDownloadClick(paper)}
-                            className="h-9 px-3 rounded-lg text-xs font-semibold bg-[#c5a059]/15 light:bg-[#EBE6DF] hover:bg-[#c5a059] text-[#e7c888] light:text-stone-900 hover:text-[#080b11] transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                            className="h-9 px-2 sm:px-3 rounded-lg text-xs font-semibold bg-[#c5a059]/15 light:bg-[#EBE6DF] hover:bg-[#c5a059] text-[#e7c888] light:text-stone-900 hover:text-[#080b11] transition-colors flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap cursor-pointer"
                           >
                             <Download className="w-3.5 h-3.5 shrink-0" />
                             <span>{paper.pdfUrl ? 'PDF' : 'Save'}</span>

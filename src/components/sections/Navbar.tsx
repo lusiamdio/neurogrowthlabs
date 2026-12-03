@@ -26,24 +26,36 @@ export default function Navbar() {
     setMobileMenuOpen(false);
   }, [location.pathname]);
 
+  // Close mobile menu on Escape key
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMobileMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [mobileMenuOpen]);
+
   return (
     <>
       <motion.nav 
         initial={{ y: -100 }}
         animate={{ y: 0 }}
-        className={`fixed top-0 left-0 right-0 z-50 flex justify-center py-6 px-6 transition-all duration-500 ${
-          scrolled ? 'py-4' : 'py-6'
+        className={`fixed top-0 left-0 right-0 z-50 flex justify-center px-3 sm:px-6 transition-all duration-500 ${
+          scrolled ? 'py-3 sm:py-4' : 'py-4 sm:py-6'
         }`}
       >
         <div 
-          className={`flex items-center justify-between w-full max-w-6xl rounded-2xl border px-6 transition-all duration-500 backdrop-blur-xl relative ${
+          className={`flex items-center justify-between w-full max-w-6xl rounded-2xl border px-3 sm:px-6 transition-all duration-500 backdrop-blur-xl relative ${
             scrolled 
               ? 'bg-midnight-black/80 border-glass-border shadow-2xl py-3' 
-              : 'bg-transparent border-transparent py-4'
+              : 'bg-transparent border-transparent py-3 sm:py-4'
           }`}
         >
-          <div className="flex items-center gap-3">
-            <Link to="/" className="flex items-center gap-2 group">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+            <Link to="/" className="flex items-center gap-2 group shrink-0">
               <Hexagon className="w-8 h-8 text-electric-blue group-hover:text-violet-glow transition-all duration-300" />
               <span className="text-xl font-bold tracking-tight text-white hidden sm:block">Neuro AI Development</span>
             </Link>
@@ -51,11 +63,12 @@ export default function Navbar() {
             {isSubPage && (
               <Link 
                 to="/" 
-                className="flex items-center gap-1.5 text-xs font-mono font-bold text-ai-cyan hover:text-white transition-colors bg-ai-cyan/10 hover:bg-ai-cyan/20 border border-ai-cyan/30 px-3 py-1.5 rounded-full"
+                className="flex items-center gap-1.5 text-xs font-mono font-bold text-ai-cyan hover:text-white transition-colors bg-ai-cyan/10 hover:bg-ai-cyan/20 border border-ai-cyan/30 px-2.5 sm:px-3 py-1.5 rounded-full whitespace-nowrap shrink-0"
                 id="back-to-home-nav"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
-                <span>Back to Home</span>
+                <span className="sm:hidden">Home</span>
+                <span className="hidden sm:inline">Back to Home</span>
               </Link>
             )}
           </div>
@@ -97,13 +110,22 @@ export default function Navbar() {
       {/* Mobile Drawer Overlay */}
       <AnimatePresence>
         {mobileMenuOpen && (
-          <motion.div
-            initial={{ opacity: 0, y: -20 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -20 }}
-            className="fixed inset-x-0 top-24 z-40 mx-6 p-6 rounded-2xl bg-midnight-black/95 backdrop-blur-2xl border border-glass-border shadow-2xl md:hidden flex flex-col gap-4"
-            id="mobile-drawer-menu"
-          >
+          <>
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setMobileMenuOpen(false)}
+              className="fixed inset-0 z-30 bg-black/50 backdrop-blur-sm md:hidden"
+              aria-hidden="true"
+            />
+            <motion.div
+              initial={{ opacity: 0, y: -20 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -20 }}
+              className="fixed inset-x-0 top-20 sm:top-24 z-40 mx-3 sm:mx-6 p-5 sm:p-6 rounded-2xl bg-midnight-black/95 backdrop-blur-2xl border border-glass-border shadow-2xl md:hidden flex flex-col gap-4 max-h-[calc(100dvh-6rem)] overflow-y-auto"
+              id="mobile-drawer-menu"
+            >
             <div className="flex flex-col gap-3">
               <button 
                 onClick={() => { navigate('/about'); window.scrollTo(0,0); }} 
@@ -149,6 +171,7 @@ export default function Navbar() {
               </button>
             </div>
           </motion.div>
+          </>
         )}
       </AnimatePresence>
     </>

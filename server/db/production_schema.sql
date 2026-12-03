@@ -364,7 +364,7 @@ CREATE TABLE IF NOT EXISTS public.email_notifications (
   course_code TEXT,
   course_title TEXT,
   status TEXT NOT NULL DEFAULT 'delivered' CHECK (status IN ('delivered', 'simulated', 'failed')),
-  provider TEXT NOT NULL DEFAULT 'sendgrid-api',
+  provider TEXT NOT NULL DEFAULT 'postmark-api',
   sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -452,17 +452,19 @@ CREATE POLICY "contacts_admin_all" ON public.contact_submissions
 
 -- Chat Sessions & Messages
 DROP POLICY IF EXISTS "chat_sessions_owner_or_admin" ON public.chat_sessions;
-CREATE POLICY "chat_sessions_owner_or_admin" ON public.chat_sessions
-  FOR ALL USING (user_id IS NULL OR auth.uid() = user_id OR public.is_admin())
-  WITH CHECK (user_id IS NULL OR auth.uid() = user_id OR public.is_admin());
+CREATE POLICY "chat_sessions_insert_public" ON public.chat_sessions
+  FOR INSERT WITH CHECK (user_id IS NULL OR auth.uid() = user_id OR public.is_admin());
+
+CREATE POLICY "chat_sessions_select_owner_or_admin" ON public.chat_sessions
+  FOR SELECT USING (auth.uid() = user_id OR public.is_admin());
 
 DROP POLICY IF EXISTS "chat_messages_insert_public" ON public.chat_messages;
 CREATE POLICY "chat_messages_insert_public" ON public.chat_messages
-  FOR INSERT WITH CHECK (role IN ('user', 'ai', 'system'));
+  FOR INSERT WITH CHECK (role IN ('user', 'ai', 'system') AND (user_id IS NULL OR auth.uid() = user_id));
 
 DROP POLICY IF EXISTS "chat_messages_select_owner_or_admin" ON public.chat_messages;
 CREATE POLICY "chat_messages_select_owner_or_admin" ON public.chat_messages
-  FOR SELECT USING (user_id IS NULL OR auth.uid() = user_id OR public.is_admin());
+  FOR SELECT USING (auth.uid() = user_id OR public.is_admin());
 
 -- Analyses
 DROP POLICY IF EXISTS "analyses_owner_or_admin" ON public.analyses;

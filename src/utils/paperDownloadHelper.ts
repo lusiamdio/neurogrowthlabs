@@ -1,6 +1,7 @@
 import { ResearchPaper } from '../data/academyData';
 import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
 import { db } from '../firebase';
+import { isSafePdfUrl } from './mediaSafety';
 
 export async function downloadAcademicPaper(paper: ResearchPaper, user: { uid?: string; email?: string; displayName?: string }) {
   // 1. Generate formatted academic text/markdown document
@@ -72,12 +73,13 @@ Neuro AI Development (Pty) Ltd. | Cape Town, ZA.
 ================================================================================
 `;
 
-  // 2. Trigger browser file download (PDF file if available, or structured text)
-  if (paper.pdfUrl) {
+  // 2. Trigger browser file download (safe PDF URL if available, or structured text)
+  if (paper.pdfUrl && isSafePdfUrl(paper.pdfUrl)) {
     const anchor = document.createElement('a');
-    anchor.href = paper.pdfUrl;
+    anchor.href = paper.pdfUrl.trim();
     anchor.download = `${paper.id}-${paper.title.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`;
     anchor.target = '_blank';
+    anchor.rel = 'noopener noreferrer';
     document.body.appendChild(anchor);
     anchor.click();
     document.body.removeChild(anchor);

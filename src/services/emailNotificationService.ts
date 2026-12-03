@@ -1,6 +1,6 @@
 /**
  * Neuro AI Development Academy - Transactional Email Notification Service
- * Integrates with SendGrid v3 Mail Send API for real-time alerts on:
+ * Integrates with Postmark Transactional Email API (with optional SendGrid fallback) for real-time alerts on:
  * 1. Course Enrollment Confirmations
  * 2. Certificate of Completion Issuance & Verification
  */
@@ -8,6 +8,7 @@
 import { db, auth, isFirebaseConfigured } from '../firebase';
 import { collection, doc, setDoc } from 'firebase/firestore';
 import { safeFetchJson } from '../utils/safeFetchJson';
+import { getActiveAccessToken } from './sqlApiClient';
 
 function escapeHtml(raw: string): string {
   return String(raw)
@@ -32,14 +33,14 @@ export interface EmailNotificationRecord {
   verificationCode?: string;
   sentAt: string;
   status: 'delivered' | 'simulated' | 'failed';
-  provider: 'SendGrid v3';
+  provider: 'Postmark' | 'SendGrid v3';
   htmlContent: string;
   textContent: string;
   read: boolean;
 }
 
 const STORAGE_KEY = 'ngl_email_notifications';
-const SENDER_EMAIL = 'academy@neuroaidevelopment.co.za';
+const SENDER_EMAIL = 'Lusimadio@cognisacra.co.za';
 const SENDER_NAME = 'Neuro AI Development Sovereign Academy';
 
 // Read all stored notifications from localStorage
@@ -368,9 +369,9 @@ export function buildCertificateReadyEmailHtml(params: {
 }
 
 /**
- * Dispatch Email via SendGrid v3 API or Simulated Delivery
+ * Dispatch Email via Postmark API (or Sandbox Log Mode)
  */
-export async function dispatchSendGridEmail(payload: {
+export async function dispatchTransactionalEmail(payload: {
   toEmail: string;
   toName: string;
   subject: string;
@@ -390,25 +391,38 @@ export async function dispatchSendGridEmail(payload: {
   const sentAt = new Date().toISOString();
 
   let deliveryStatus: 'delivered' | 'simulated' | 'failed' = 'simulated';
+  let activeProvider: 'Postmark' | 'SendGrid v3' = 'Postmark';
 
   try {
-    const result = await safeFetchJson<{ status?: 'delivered' | 'simulated' }>('/api/notifications/email', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        toEmail,
-        toName,
-        subject,
-        htmlContent,
-        textContent,
-        type,
-      }),
-    });
+    const token = await getActiveAccessToken();
+    if (token) {
+      const result = await safeFetchJson<{ status?: 'delivered' | 'simulated'; provider?: string }>(
+        '/api/notifications/email',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            toEmail,
+            toName,
+            subject,
+            htmlContent,
+            textContent,
+            type,
+          }),
+        }
+      );
 
-    if (result.ok && result.data.status === 'delivered') {
-      deliveryStatus = 'delivered';
+      if (result.ok) {
+        if (result.data.provider === 'SendGrid v3') {
+          activeProvider = 'SendGrid v3';
+        }
+        deliveryStatus = result.data.status === 'delivered' ? 'delivered' : 'simulated';
+      } else {
+        deliveryStatus = 'simulated';
+      }
     } else {
       deliveryStatus = 'simulated';
     }
@@ -430,7 +444,7 @@ export async function dispatchSendGridEmail(payload: {
     verificationCode,
     sentAt,
     status: deliveryStatus,
-    provider: 'SendGrid v3',
+    provider: activeProvider,
     htmlContent,
     textContent,
     read: false
@@ -449,13 +463,15 @@ export async function dispatchSendGridEmail(payload: {
         courseCode,
         courseTitle,
         status: deliveryStatus,
-        provider: 'SendGrid v3',
+        provider: activeProvider,
       })
     )
     .catch(() => {});
 
   return notificationRecord;
 }
+
+export const dispatchSendGridEmail = dispatchTransactionalEmail;
 
 /**
  * High-Level: Send Course Enrollment Email Notification

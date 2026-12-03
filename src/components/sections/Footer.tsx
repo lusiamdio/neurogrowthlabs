@@ -8,6 +8,7 @@ import { postNewsletterSubscription } from '../../services/sqlApiClient';
 export default function Footer() {
   const [email, setEmail] = useState('');
   const [status, setStatus] = useState<'idle' | 'success' | 'error'>('idle');
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const statusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -18,26 +19,31 @@ export default function Footer() {
 
   const handleSubscribe = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!email) {
+    if (isSubmitting) return;
+    const trimmedEmail = email.trim().toLowerCase();
+    if (!trimmedEmail) {
       setStatus('error');
       return;
     }
 
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(email)) {
+    if (!emailRegex.test(trimmedEmail)) {
       setStatus('error');
       return;
     }
 
+    setIsSubmitting(true);
+    let savedAnywhere = false;
     try {
       // 1. Dual-write to Firebase Firestore when configured
       if (isFirebaseConfigured) {
         try {
           await addDoc(collection(db, 'subscriptions'), {
-            email: email.trim().toLowerCase(),
+            email: trimmedEmail,
             createdAt: serverTimestamp(),
             status: 'active'
           });
+          savedAnywhere = true;
         } catch (fErr) {
           console.warn("Firebase newsletter subscription save failed:", fErr);
         }
@@ -45,7 +51,8 @@ export default function Footer() {
 
       // 2. Persist via SQL Backend API (/api/v1/sql/subscriptions) + Supabase fallback
       try {
-        await postNewsletterSubscription(email, 'footer_newsletter');
+        await postNewsletterSubscription(trimmedEmail, 'footer_newsletter');
+        savedAnywhere = true;
       } catch (sErr) {
         console.warn("SQL/Supabase newsletter subscription save failed:", sErr);
       }
@@ -55,14 +62,19 @@ export default function Footer() {
         const localSubs = JSON.parse(localStorage.getItem('local_subscriptions') || '[]');
         localSubs.push({
           id: 'sub-' + Date.now(),
-          email: email.trim().toLowerCase(),
+          email: trimmedEmail,
           status: 'active',
           createdAt: new Date().toISOString(),
           created_at: new Date().toISOString()
         });
         localStorage.setItem('local_subscriptions', JSON.stringify(localSubs));
+        savedAnywhere = true;
       } catch (lErr) {
         console.warn("localStorage subscription save failed:", lErr);
+      }
+
+      if (!savedAnywhere) {
+        throw new Error('Subscription persistence failed');
       }
 
       setStatus('success');
@@ -71,10 +83,11 @@ export default function Footer() {
       statusTimerRef.current = setTimeout(() => setStatus('idle'), 3000);
     } catch (err) {
       console.error("Error saving subscription:", err);
-      setStatus('success');
-      setEmail('');
+      setStatus('error');
       if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
-      statusTimerRef.current = setTimeout(() => setStatus('idle'), 3000);
+      statusTimerRef.current = setTimeout(() => setStatus('idle'), 4000);
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -109,23 +122,25 @@ export default function Footer() {
               <p className="text-quantum-silver text-sm mb-4 max-w-sm">
                 Subscribe to receive updates on the Neuro AI Development ecosystem and African tech innovations.
               </p>
-              <form className="flex gap-2 max-w-sm" onSubmit={handleSubscribe}>
+              <form className="flex flex-col sm:flex-row gap-2 max-w-sm" onSubmit={handleSubscribe}>
                 <input 
                   type="email" 
                   value={email}
+                  disabled={isSubmitting}
                   onChange={(e) => { setEmail(e.target.value); setStatus('idle'); }}
                   placeholder="Enter your email" 
-                  className={`flex-1 bg-white/5 border ${status === 'error' ? 'border-red-500' : 'border-glass-border'} rounded-full px-4 py-2.5 text-sm text-white focus:outline-none focus:border-ai-cyan focus:bg-white/10 transition-colors`}
+                  className={`flex-1 bg-white/5 border ${status === 'error' ? 'border-red-500' : 'border-glass-border'} rounded-full px-4 py-2.5 text-sm text-white focus:outline-none focus:border-ai-cyan focus:bg-white/10 transition-colors disabled:opacity-60`}
                 />
                 <button 
                   type="submit" 
-                  className="bg-white text-midnight-black hover:bg-ai-cyan hover:text-white px-6 py-2.5 rounded-full text-sm font-semibold transition-all shadow-[0_0_15px_rgba(255,255,255,0.1)] hover:shadow-[0_0_20px_rgba(0,229,255,0.4)]"
+                  disabled={isSubmitting}
+                  className="bg-white text-midnight-black hover:bg-ai-cyan hover:text-white px-6 py-2.5 rounded-full text-sm font-semibold transition-all shadow-[0_0_15px_rgba(255,255,255,0.1)] hover:shadow-[0_0_20px_rgba(0,229,255,0.4)] disabled:opacity-60 disabled:cursor-not-allowed whitespace-nowrap"
                 >
-                  Subscribe
+                  {isSubmitting ? 'Saving...' : 'Subscribe'}
                 </button>
               </form>
               {status === 'success' && <p className="text-green-400 text-xs mt-2">Successfully subscribed!</p>}
-              {status === 'error' && <p className="text-red-400 text-xs mt-2">Please enter a valid email address.</p>}
+              {status === 'error' && <p className="text-red-400 text-xs mt-2">Please enter a valid email address or try again.</p>}
             </div>
           </div>
 
