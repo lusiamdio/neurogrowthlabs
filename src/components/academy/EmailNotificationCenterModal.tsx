@@ -174,7 +174,7 @@ export default function EmailNotificationCenterModal({
               </div>
               <div>
                 <div className="flex items-center gap-2 text-xs font-mono text-slate-400">
-                  <span className="text-ai-cyan font-bold">POSTMARK TRANSACTIONAL MAIL</span>
+                  <span className="text-ai-cyan font-bold">RESEND TRANSACTIONAL EMAIL</span>
                   <span>·</span>
                   <span className="text-emerald-400 font-semibold">Active Integration</span>
                 </div>
@@ -232,7 +232,7 @@ export default function EmailNotificationCenterModal({
                     <Mail className="w-8 h-8 mx-auto mb-2 opacity-40 text-slate-400" />
                     <p>No email notifications dispatched yet.</p>
                     <p className="mt-1 text-slate-400">
-                      Enroll in any course or complete a final exam to trigger automatic Postmark alerts, or use the test tools below.
+                      Enroll in any course or complete a final exam to trigger automatic email alerts, or use the test tools below.
                     </p>
                   </div>
                 ) : (
@@ -274,7 +274,7 @@ export default function EmailNotificationCenterModal({
                           <span className="truncate max-w-[160px]">{notif.userEmail}</span>
                           <span className="text-emerald-400 text-[10px] flex items-center gap-0.5">
                             <CheckCircle className="w-3 h-3" />
-                            <span>{notif.status === 'delivered' ? `${notif.provider === 'SendGrid v3' ? 'SendGrid' : 'Postmark'} Sent` : 'Dispatched'}</span>
+                            <span>{notif.status === 'delivered' ? `${notif.provider} Sent` : 'Logged'}</span>
                           </span>
                         </div>
                       </button>
@@ -286,7 +286,7 @@ export default function EmailNotificationCenterModal({
               {/* Quick Test Sender Box */}
               <div className="p-3 bg-white/[0.03] border-t border-white/10 space-y-2">
                 <div className="text-[11px] font-semibold text-slate-300 flex items-center justify-between">
-                  <span>Postmark Test Delivery</span>
+                  <span>Resend Test Delivery</span>
                   <span className="font-mono text-[10px] text-ai-cyan">Live Trigger</span>
                 </div>
                 <input
@@ -396,7 +396,7 @@ export default function EmailNotificationCenterModal({
                   <Mail className="w-12 h-12 mb-3 text-slate-600" />
                   <p className="text-sm font-medium text-slate-400">Select an email to view its rendered template</p>
                   <p className="text-xs text-slate-500 mt-1 max-w-sm">
-                    Emails are generated dynamically with responsive HTML layouts, Postmark delivery headers, and verified links.
+                    Emails are generated dynamically with responsive HTML layouts, delivery metadata, and verified links.
                   </p>
                 </div>
               )}

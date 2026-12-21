@@ -297,6 +297,8 @@ CREATE TABLE IF NOT EXISTS public.course_enrollments (
   progress NUMERIC(5, 2) NOT NULL DEFAULT 0 CHECK (progress >= 0 AND progress <= 100),
   completed BOOLEAN NOT NULL DEFAULT FALSE,
   completed_lectures JSONB NOT NULL DEFAULT '[]'::jsonb,
+  exam_score NUMERIC(5, 2) CHECK (exam_score IS NULL OR (exam_score >= 0 AND exam_score <= 100)),
+  exam_passed BOOLEAN NOT NULL DEFAULT FALSE,
   enrolled_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   CONSTRAINT uq_enrollment_user_course UNIQUE (user_id, course_id)
@@ -306,6 +308,42 @@ DROP TRIGGER IF EXISTS trg_course_enrollments_updated_at ON public.course_enroll
 CREATE TRIGGER trg_course_enrollments_updated_at
   BEFORE UPDATE ON public.course_enrollments
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
+
+-- Prevent browser clients from self-asserting completed/exam_passed/progress directly
+CREATE OR REPLACE FUNCTION public.guard_enrollment_server_fields()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF COALESCE(auth.role(), '') <> 'service_role' AND NOT public.is_admin() THEN
+    IF TG_OP = 'INSERT' THEN
+      NEW.progress := 0;
+      NEW.completed := FALSE;
+      NEW.exam_passed := FALSE;
+      NEW.exam_score := NULL;
+    ELSE
+      NEW.progress := OLD.progress;
+      NEW.completed := OLD.completed;
+      NEW.exam_passed := OLD.exam_passed;
+      NEW.exam_score := OLD.exam_score;
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_guard_enrollment_server_fields ON public.course_enrollments;
+CREATE TRIGGER trg_guard_enrollment_server_fields
+  BEFORE INSERT OR UPDATE ON public.course_enrollments
+  FOR EACH ROW EXECUTE FUNCTION public.guard_enrollment_server_fields();
+
+CREATE TABLE IF NOT EXISTS public.lecture_completions (
+  user_id TEXT NOT NULL,
+  course_id TEXT NOT NULL,
+  lecture_id TEXT NOT NULL,
+  completed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (user_id, course_id, lecture_id)
+);
 
 CREATE TABLE IF NOT EXISTS public.certificates (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -353,6 +391,35 @@ CREATE TRIGGER trg_course_reviews_updated_at
   BEFORE UPDATE ON public.course_reviews
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
+-- Prevent direct client manipulation of helpful_count
+CREATE OR REPLACE FUNCTION public.guard_review_helpful_count()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF COALESCE(auth.role(), '') <> 'service_role' AND NOT public.is_admin() THEN
+    IF TG_OP = 'INSERT' THEN
+      NEW.helpful_count := 0;
+    ELSE
+      NEW.helpful_count := OLD.helpful_count;
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_guard_review_helpful_count ON public.course_reviews;
+CREATE TRIGGER trg_guard_review_helpful_count
+  BEFORE INSERT OR UPDATE ON public.course_reviews
+  FOR EACH ROW EXECUTE FUNCTION public.guard_review_helpful_count();
+
+CREATE TABLE IF NOT EXISTS public.review_helpful_votes (
+  review_id UUID NOT NULL REFERENCES public.course_reviews(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (review_id, user_id)
+);
+
 CREATE TABLE IF NOT EXISTS public.email_notifications (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id TEXT NOT NULL,
@@ -364,7 +431,7 @@ CREATE TABLE IF NOT EXISTS public.email_notifications (
   course_code TEXT,
   course_title TEXT,
   status TEXT NOT NULL DEFAULT 'delivered' CHECK (status IN ('delivered', 'simulated', 'failed')),
-  provider TEXT NOT NULL DEFAULT 'postmark-api',
+  provider TEXT NOT NULL DEFAULT 'sandbox',
   sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -398,9 +465,11 @@ ALTER TABLE public.analyses ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.webinars ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.webinar_registrations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.course_enrollments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.lecture_completions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.certificates ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.paper_downloads ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.course_reviews ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.review_helpful_votes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.email_notifications ENABLE ROW LEVEL SECURITY;
 
 -- Users policies
@@ -496,14 +565,21 @@ CREATE POLICY "enrollments_owner_or_admin" ON public.course_enrollments
   FOR ALL USING (auth.uid()::TEXT = user_id OR public.is_admin())
   WITH CHECK (auth.uid()::TEXT = user_id OR public.is_admin());
 
--- Certificates (owner or admin read; verification done via non-PII RPC below)
+-- Lecture Completions (owner or admin)
+DROP POLICY IF EXISTS "lecture_completions_owner_or_admin" ON public.lecture_completions;
+CREATE POLICY "lecture_completions_owner_or_admin" ON public.lecture_completions
+  FOR ALL USING (auth.uid()::TEXT = user_id OR public.is_admin())
+  WITH CHECK (auth.uid()::TEXT = user_id OR public.is_admin());
+
+-- Certificates (owner or admin read; INSERT restricted exclusively to trusted service_role backend)
 DROP POLICY IF EXISTS "certificates_owner_or_admin" ON public.certificates;
 CREATE POLICY "certificates_owner_or_admin" ON public.certificates
   FOR SELECT USING (auth.uid()::TEXT = user_id OR public.is_admin());
 
 DROP POLICY IF EXISTS "certificates_owner_insert" ON public.certificates;
-CREATE POLICY "certificates_owner_insert" ON public.certificates
-  FOR INSERT WITH CHECK (auth.uid()::TEXT = user_id OR public.is_admin());
+DROP POLICY IF EXISTS "certificates_admin_insert" ON public.certificates;
+CREATE POLICY "certificates_admin_insert" ON public.certificates
+  FOR INSERT WITH CHECK (public.is_admin());
 
 -- Paper Downloads
 DROP POLICY IF EXISTS "paper_downloads_owner_or_admin" ON public.paper_downloads;
@@ -526,6 +602,19 @@ CREATE POLICY "course_reviews_owner_update" ON public.course_reviews
 
 DROP POLICY IF EXISTS "course_reviews_owner_delete" ON public.course_reviews;
 CREATE POLICY "course_reviews_owner_delete" ON public.course_reviews
+  FOR DELETE USING (auth.uid()::TEXT = user_id OR public.is_admin());
+
+-- Review Helpful Votes (one vote per authenticated user per review)
+DROP POLICY IF EXISTS "review_helpful_votes_select_own_or_admin" ON public.review_helpful_votes;
+CREATE POLICY "review_helpful_votes_select_own_or_admin" ON public.review_helpful_votes
+  FOR SELECT USING (auth.uid()::TEXT = user_id OR public.is_admin());
+
+DROP POLICY IF EXISTS "review_helpful_votes_owner_insert" ON public.review_helpful_votes;
+CREATE POLICY "review_helpful_votes_owner_insert" ON public.review_helpful_votes
+  FOR INSERT WITH CHECK (auth.uid()::TEXT = user_id);
+
+DROP POLICY IF EXISTS "review_helpful_votes_owner_delete" ON public.review_helpful_votes;
+CREATE POLICY "review_helpful_votes_owner_delete" ON public.review_helpful_votes
   FOR DELETE USING (auth.uid()::TEXT = user_id OR public.is_admin());
 
 -- Email Notifications

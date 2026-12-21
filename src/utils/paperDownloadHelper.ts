@@ -1,6 +1,4 @@
 import { ResearchPaper } from '../data/academyData';
-import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
-import { db } from '../firebase';
 import { isSafePdfUrl } from './mediaSafety';
 
 export async function downloadAcademicPaper(paper: ResearchPaper, user: { uid?: string; email?: string; displayName?: string }) {
@@ -103,24 +101,7 @@ Neuro AI Development (Pty) Ltd. | Cape Town, ZA.
     console.warn("Could not log paper download to SQL backend (non-blocking):", err);
   }
 
-  // 4. Log to Firebase Firestore only when Firebase is configured
-  try {
-    const { isFirebaseConfigured } = await import('../firebase');
-    if (isFirebaseConfigured && user.uid) {
-      await addDoc(collection(db, 'paper_downloads'), {
-        userId: user.uid,
-        userEmail: user.email || 'unknown',
-        paperId: paper.id,
-        paperTitle: paper.title,
-        doi: paper.doi,
-        downloadedAt: serverTimestamp()
-      });
-    }
-  } catch (err) {
-    console.warn("Could not log paper download to Firestore (this is non-blocking):", err);
-  }
-
-  // 5. Update local downloaded papers tracker
+  // 4. Update local downloaded papers tracker
   try {
     const key = `ngl_downloads_${user.uid || 'guest'}`;
     const existing = JSON.parse(localStorage.getItem(key) || '[]');

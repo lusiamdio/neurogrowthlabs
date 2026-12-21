@@ -10,7 +10,7 @@ Severity scale: **Critical** (security / data loss), **High** (broken function),
 
 - **Severity:** Critical
 - **Files:** `src/components/AuthContext.tsx:157`, `:171`
-- **Description:** `loginWithEmail` contains a literal fallback: if Supabase auth fails and the email is `simao@neurogrowthlabs.co.za` with password `NeuroGrowth2@`, it sets `localStorage.local_admin_session = 'true'` and grants `super_admin`. This string is bundled into the public JS (verified: `grep NeuroGrowth2@ dist/assets/*.js` returns a match after `npm run build`).
+- **Description:** `loginWithEmail` contains a literal fallback: if Supabase auth fails and the email is `simao@neurogrowthlabs.co.za` with password `[REDACTED — rotated retired password]`, it sets `localStorage.local_admin_session = 'true'` and grants `super_admin`. This string is bundled into the public JS (verified: `grep [REDACTED — rotated retired password] dist/assets/*.js` returns a match after `npm run build`).
 - **Root cause:** A local dev bypass was left in production code.
 - **Impact:** Anyone can read the password in dev tools and log into the Portal command center as super admin.
 - **Suggested fix:** Remove the entire fallback block (both the `if (error)` branch and the outer `catch` branch). Rely only on Supabase auth. If a break-glass admin is needed, do it server-side (a Supabase role/claim), never a client string. Rotate this password immediately since it is already public in git history.

@@ -1,7 +1,5 @@
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { collection, addDoc, getDocs, serverTimestamp } from 'firebase/firestore';
-import { db, isFirebaseConfigured } from '../firebase';
 import { fetchPublishedWebinars, postWebinarRegistration } from '../services/sqlApiClient';
 import Navbar from '../components/sections/Navbar';
 import Footer from '../components/sections/Footer';
@@ -154,26 +152,14 @@ export default function Webinar() {
     const fetchDynamicWebinars = async () => {
       let dbWebinars: any[] = [];
       try {
-        // 1. Try fetching from SQL Backend API (/api/v1/sql/webinars) + Supabase fallback
+        // Fetch from SQL Backend API (/api/v1/sql/webinars) + Supabase fallback
         try {
           const data = await fetchPublishedWebinars();
           if (data && data.length > 0) {
             dbWebinars = data;
           }
         } catch (sErr) {
-          console.warn("SQL/Supabase fetch webinars failed, falling back to Firebase:", sErr);
-        }
-
-        // 2. Fallback to Firebase Firestore if Supabase empty and configured
-        if (dbWebinars.length === 0 && isFirebaseConfigured) {
-          try {
-            const snap = await getDocs(collection(db, 'webinars'));
-            if (!snap.empty) {
-              dbWebinars = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-            }
-          } catch (fErr) {
-            console.warn("Firebase fetch webinars failed:", fErr);
-          }
+          console.warn("SQL/Supabase fetch webinars failed:", sErr);
         }
       } catch (err) {
         console.error("Database retrieval error for webinars:", err);
@@ -219,21 +205,7 @@ export default function Webinar() {
     setIsSubmitting(true);
     try {
     
-    // 1. Dual-write to Firebase when configured
-    if (isFirebaseConfigured) {
-      try {
-        await addDoc(collection(db, 'webinar_registrations'), {
-          ...formData,
-          track: registrationTrack,
-          status: 'registered',
-          createdAt: serverTimestamp()
-        });
-      } catch (err) {
-        console.error("Error saving webinar registration in Firebase:", err);
-      }
-    }
-
-    // 2. Write via SQL Backend API (/api/v1/sql/webinar-registrations) + Supabase fallback
+    // Write via SQL Backend API (/api/v1/sql/webinar-registrations) + Supabase fallback
     try {
       await postWebinarRegistration({
         fullName: formData.fullName,

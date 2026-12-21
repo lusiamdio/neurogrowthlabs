@@ -52,12 +52,12 @@ export default function NotificationCenterPage() {
 
   const handleTestDispatch = async () => {
     if (!user) {
-      showToast('Please sign in to test Postmark email dispatch.');
+      showToast('Please sign in to test email dispatch.');
       return;
     }
     const sampleCourse = ACADEMY_COURSES[0];
     await sendCourseEnrollmentNotification({ user, course: sampleCourse });
-    showToast(`Dispatched test enrollment alert to ${user.email} via Postmark!`);
+    showToast(`Dispatched test enrollment alert to ${user.email}!`);
   };
 
   return (
@@ -105,7 +105,7 @@ export default function NotificationCenterPage() {
           <div className="space-y-2">
             <div className="flex items-center gap-2 text-xs font-mono text-ai-cyan">
               <Mail className="w-4 h-4" />
-              <span>POSTMARK TRANSACTIONAL INFRASTRUCTURE</span>
+              <span>RESEND TRANSACTIONAL EMAIL</span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-bold text-white tracking-tight">
               Email Dispatch & Notification Logs
@@ -179,7 +179,7 @@ export default function NotificationCenterPage() {
               <Mail className="w-10 h-10 text-slate-600 mx-auto" />
               <p className="text-base font-bold text-white">No Email Notifications Dispatched Yet</p>
               <p className="text-xs text-slate-400 max-w-md mx-auto">
-                Whenever you enroll in an accredited course or pass the capstone exam, an official Postmark transactional email alert is sent to your email and recorded here.
+                Whenever you enroll in an accredited course or pass the capstone exam, an official transactional email alert is dispatched and recorded here.
               </p>
             </div>
           ) : (

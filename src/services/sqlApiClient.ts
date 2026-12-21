@@ -1,20 +1,8 @@
-import { supabase } from '../supabase';
+import { isSupabaseConfigured, supabase } from '../supabase';
 import { safeFetchJson } from '../utils/safeFetchJson';
 
-let memoryServerAdminToken: string | null = null;
-
-export function setServerAdminToken(token: string | null) {
-  memoryServerAdminToken = token && token.trim() ? token.trim() : null;
-}
-
-export function getServerAdminToken(): string | null {
-  return memoryServerAdminToken;
-}
-
 export async function getActiveAccessToken(): Promise<string | null> {
-  if (memoryServerAdminToken) {
-    return memoryServerAdminToken;
-  }
+  if (!isSupabaseConfigured) return null;
   try {
     const {
       data: { session },
@@ -23,88 +11,6 @@ export async function getActiveAccessToken(): Promise<string | null> {
   } catch {
     return null;
   }
-}
-
-export interface AdminAuthStatus {
-  envConfigured: boolean;
-  claimed: boolean;
-  ready: boolean;
-  needsClaim: boolean;
-}
-
-export interface ServerAdminUser {
-  uid: string;
-  id: string;
-  email: string;
-  displayName: string;
-  country: string;
-  role: 'super_admin';
-}
-
-export async function getAdminAuthStatus(): Promise<AdminAuthStatus | null> {
-  const res = await safeFetchJson<AdminAuthStatus>('/api/v1/sql/admin/auth/status');
-  return res.ok ? res.data : null;
-}
-
-export async function claimAdminPasscode(
-  email: string,
-  passcode: string
-): Promise<{ token: string; user: ServerAdminUser }> {
-  const res = await safeFetchJson<{ token?: string; user?: ServerAdminUser }>(
-    '/api/v1/sql/admin/auth/claim',
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: email.trim().toLowerCase(), passcode }),
-    }
-  );
-
-  if (!res.ok) {
-    const errMsg = 'error' in res ? res.error : 'Unable to initialize Super Admin passcode.';
-    throw new Error(errMsg);
-  }
-
-  const payload = 'data' in res ? res.data : undefined;
-  if (!payload?.token || !payload?.user) {
-    throw new Error('Unable to initialize Super Admin passcode.');
-  }
-
-  setServerAdminToken(payload.token);
-  return { token: payload.token, user: payload.user };
-}
-
-export async function loginAdminViaServer(
-  email: string,
-  password: string
-): Promise<{ token: string; user: ServerAdminUser }> {
-  const res = await safeFetchJson<{
-    token?: string;
-    user?: ServerAdminUser;
-    needsClaim?: boolean;
-  }>('/api/v1/sql/admin/auth/login', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email: email.trim().toLowerCase(), password }),
-  });
-
-  if (!res.ok) {
-    const errMsg = 'error' in res ? res.error : 'Invalid super admin credentials.';
-    const err = new Error(errMsg) as Error & {
-      needsClaim?: boolean;
-    };
-    if (res.status === 409) {
-      err.needsClaim = true;
-    }
-    throw err;
-  }
-
-  const payload = 'data' in res ? res.data : undefined;
-  if (!payload?.token || !payload?.user) {
-    throw new Error('Invalid super admin credentials.');
-  }
-
-  setServerAdminToken(payload.token);
-  return { token: payload.token, user: payload.user };
 }
 
 export async function postNewsletterSubscription(email: string, source = 'footer_newsletter'): Promise<{ ok: boolean }> {
@@ -120,6 +26,10 @@ export async function postNewsletterSubscription(email: string, source = 'footer
 
   if (res.ok) {
     return { ok: true };
+  }
+
+  if (!isSupabaseConfigured) {
+    throw new Error('Database service is not configured yet.');
   }
 
   const { error } = await supabase.from('subscriptions').insert({
@@ -150,6 +60,10 @@ export async function postContactSubmission(payload: {
 
   if (res.ok) {
     return { ok: true };
+  }
+
+  if (!isSupabaseConfigured) {
+    throw new Error('Database service is not configured yet.');
   }
 
   const { error } = await supabase.from('contact_submissions').insert({
@@ -184,6 +98,10 @@ export async function postPartnerApplication(payload: {
     return { ok: true };
   }
 
+  if (!isSupabaseConfigured) {
+    throw new Error('Database service is not configured yet.');
+  }
+
   const { error } = await supabase.from('partner_applications').insert({
     company: payload.company,
     type: payload.type || null,
@@ -201,6 +119,10 @@ export async function fetchPublishedWebinars(): Promise<any[]> {
   const res = await safeFetchJson<{ data?: any[] }>('/api/v1/sql/webinars');
   if (res.ok && Array.isArray(res.data?.data)) {
     return res.data.data;
+  }
+
+  if (!isSupabaseConfigured) {
+    throw new Error('Database service is not configured yet.');
   }
 
   const { data, error } = await supabase
@@ -230,6 +152,10 @@ export async function postWebinarRegistration(payload: {
 
   if (res.ok) {
     return { ok: true };
+  }
+
+  if (!isSupabaseConfigured) {
+    throw new Error('Database service is not configured yet.');
   }
 
   const { error } = await supabase.from('webinar_registrations').insert({
@@ -268,6 +194,8 @@ export async function verifyCertificateInRegistry(code: string): Promise<{
     return res.data;
   }
 
+  if (!isSupabaseConfigured) return null;
+
   try {
     const { data, error } = await supabase.rpc('verify_certificate', { p_code: code.trim() });
     if (error) return null;
@@ -279,25 +207,63 @@ export async function verifyCertificateInRegistry(code: string): Promise<{
   }
 }
 
+// Server computes progress and completion strictly from validated completedLectures
 export async function syncCourseEnrollmentToSql(payload: {
   courseId: string;
-  courseTitle: string;
+  courseTitle?: string;
   userName?: string;
-  progress: number;
-  completed?: boolean;
   completedLectures: string[];
-}): Promise<void> {
+}): Promise<any | null> {
   const token = await getActiveAccessToken();
-  if (!token) return;
+  if (!token) return null;
 
-  await safeFetchJson('/api/v1/sql/academy/enrollments', {
+  const res = await safeFetchJson<{ enrollment?: any }>('/api/v1/sql/academy/enrollments', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
     },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({
+      courseId: payload.courseId,
+      userName: payload.userName,
+      completedLectures: payload.completedLectures,
+    }),
   });
+  return res.ok ? res.data?.enrollment || null : null;
+}
+
+export async function submitCourseExamToSql(payload: {
+  courseId: string;
+  userName?: string;
+  answers: Record<string, number>;
+}): Promise<{
+  score: number;
+  passed: boolean;
+  passingScore: number;
+  allLecturesComplete: boolean;
+  completed: boolean;
+} | null> {
+  const token = await getActiveAccessToken();
+  if (!token) return null;
+
+  const res = await safeFetchJson<{
+    score: number;
+    passed: boolean;
+    passingScore: number;
+    allLecturesComplete: boolean;
+    completed: boolean;
+  }>(`/api/v1/sql/academy/enrollments/${encodeURIComponent(payload.courseId)}/exam`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      userName: payload.userName,
+      answers: payload.answers,
+    }),
+  });
+  return res.ok ? res.data : null;
 }
 
 export async function fetchUserEnrollmentsFromSql(): Promise<any[]> {
@@ -332,24 +298,36 @@ export async function fetchUserCertificatesFromSql(): Promise<any[]> {
   return [];
 }
 
+// Server generates certificate_id and verification_code after verifying course completion
 export async function syncCertificateToSql(payload: {
   courseId: string;
-  courseTitle: string;
-  certificateId: string;
-  verificationCode: string;
   recipientName?: string;
-}): Promise<void> {
+}): Promise<{
+  certificate_id: string;
+  verification_code: string;
+  issued_at?: string;
+} | null> {
   const token = await getActiveAccessToken();
-  if (!token) return;
+  if (!token) return null;
 
-  await safeFetchJson('/api/v1/sql/academy/certificates', {
+  const res = await safeFetchJson<{
+    certificate?: {
+      certificate_id: string;
+      verification_code: string;
+      issued_at?: string;
+    };
+  }>('/api/v1/sql/academy/certificates', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
     },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({
+      courseId: payload.courseId,
+      recipientName: payload.recipientName,
+    }),
   });
+  return res.ok ? res.data?.certificate || null : null;
 }
 
 export async function toggleReviewHelpfulInSql(
@@ -357,17 +335,16 @@ export async function toggleReviewHelpfulInSql(
   isRemoving: boolean
 ): Promise<{ updated: boolean; helpfulCount?: number } | null> {
   const token = await getActiveAccessToken();
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
+  if (!token) return null;
+
   const res = await safeFetchJson<{ updated: boolean; helpfulCount?: number }>(
     `/api/v1/sql/academy/reviews/${encodeURIComponent(reviewId)}/helpful`,
     {
       method: 'POST',
-      headers,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
       body: JSON.stringify({ action: isRemoving ? 'decrement' : 'increment' }),
     }
   );
@@ -412,7 +389,7 @@ export async function logEmailNotificationToSql(payload: {
 }
 
 // =========================================================================
-// Portal Super Admin SQL API Operations
+// Portal Super Admin SQL API Operations (Supabase JWT + server role check)
 // =========================================================================
 
 async function fetchAdminJson<T>(url: string, init?: RequestInit): Promise<T | null> {

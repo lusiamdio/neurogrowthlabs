@@ -8,7 +8,7 @@ Security review of the current branch. Read-only. Findings are ordered by severi
 
 ### S-1 — Hardcoded super-admin password in the client bundle (BUG-001)
 
-- `src/components/AuthContext.tsx:157` and `:171` embed `simao@neurogrowthlabs.co.za` / `NeuroGrowth2@`. On auth failure this grants `super_admin` via `localStorage.local_admin_session`.
+- `src/components/AuthContext.tsx:157` and `:171` embed `simao@neurogrowthlabs.co.za` / `[REDACTED — rotated retired password]`. On auth failure this grants `super_admin` via `localStorage.local_admin_session`.
 - Verified present in `dist/assets/*.js` after build.
 - **Exploit:** open dev tools, read the password, log into `/portal` as super admin.
 - **Action:** delete the fallback, rely on Supabase auth, rotate the password (already public in git).

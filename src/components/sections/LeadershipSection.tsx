@@ -88,7 +88,7 @@ const leadershipData = [
       { field: "AI & Agentic", tech: "Agentic AI, LLMs, Prompt Engineering, RAG, Multi-agent (A2A), Computer Vision" },
       { field: "Frontend", tech: "React, Next.js, TypeScript, Tailwind" },
       { field: "Backend", tech: "Python, FastAPI, Node.js, REST APIs" },
-      { field: "Databases", tech: "Supabase, PostgreSQL, Firebase" },
+      { field: "Databases", tech: "Supabase, PostgreSQL" },
       { field: "Cloud & Delivery", tech: "Vercel, Render, Railway, GitHub" },
       { field: "Cybersecurity", tech: "Threat Analysis, Phishing Detection, Secure Auth, Linux / Kali" }
     ]

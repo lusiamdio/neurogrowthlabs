@@ -1,11 +1,9 @@
 /**
  * Course Reviews and Star-Rating System for Neuro AI Development Sovereign Academy
  * Stores learner feedback, star ratings (1-5), peer reviews, and verified badges.
- * Supports Firestore persistence with fallback to local storage for offline resilience.
+ * Supports PostgreSQL SQL persistence with fallback to local storage for offline resilience.
  */
 
-import { db, isFirebaseConfigured } from '../firebase';
-import { collection, doc, setDoc, getDocs, query, where } from 'firebase/firestore';
 import { safeFetchJson } from '../utils/safeFetchJson';
 import { getActiveAccessToken, toggleReviewHelpfulInSql } from '../services/sqlApiClient';
 
@@ -244,7 +242,7 @@ function getLocalReviews(): CourseReview[] {
   }
 }
 
-// Fetch all reviews for a specific course (combining PostgreSQL SQL API + Firestore + seed/local)
+// Fetch all reviews for a specific course (combining PostgreSQL SQL API + seed/local)
 export async function getReviewsForCourse(courseId: string): Promise<CourseReview[]> {
   const localList = getLocalReviews();
   let courseReviews = localList.filter(r => r.courseId === courseId);
@@ -278,30 +276,6 @@ export async function getReviewsForCourse(courseId: string): Promise<CourseRevie
     }
   } catch (err) {
     console.info('SQL review fetch using cached store:', err);
-  }
-
-  // 2. Try fetching any cloud-persisted reviews from Firestore when configured
-  try {
-    if (isFirebaseConfigured && db) {
-      const colRef = collection(db, 'course_reviews');
-      const q = query(colRef, where('courseId', '==', courseId));
-      const snapshot = await getDocs(q);
-      const firestoreReviews: CourseReview[] = [];
-      snapshot.forEach(docSnap => {
-        firestoreReviews.push({ id: docSnap.id, ...(docSnap.data() as any) });
-      });
-
-      if (firestoreReviews.length > 0) {
-        // Merge without duplicates
-        const map = new Map<string, CourseReview>();
-        courseReviews.forEach(r => map.set(r.id, r));
-        firestoreReviews.forEach(r => map.set(r.id, r));
-        courseReviews = Array.from(map.values());
-      }
-    }
-  } catch (err: any) {
-    // Offline resilience: quietly continue with local/seed reviews
-    console.info('Firestore review fetch using cached store (offline/resilient):', err?.message);
   }
 
   // Sort by newest first
@@ -419,16 +393,6 @@ export async function submitCourseReview(payload: {
     console.info('SQL review persistence skipped or offline:', err);
   }
 
-  // 3. Persist to Firestore if configured
-  try {
-    if (isFirebaseConfigured && db) {
-      const docRef = doc(collection(db, 'course_reviews'), newReview.id);
-      await setDoc(docRef, newReview);
-    }
-  } catch (err: any) {
-    console.info('Firestore review persistence operating in offline cache mode:', err?.message);
-  }
-
   return newReview;
 }
 
@@ -464,22 +428,16 @@ export async function toggleReviewHelpful(reviewId: string, isRemoving = false):
 
   if (/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(reviewId)) {
     try {
-      const sqlRes = await toggleReviewHelpfulInSql(reviewId, isRemoving);
-      if (sqlRes?.updated && typeof sqlRes.helpfulCount === 'number') {
-        updatedCount = sqlRes.helpfulCount;
+      const token = await getActiveAccessToken();
+      if (token) {
+        const sqlRes = await toggleReviewHelpfulInSql(reviewId, isRemoving);
+        if (sqlRes?.updated && typeof sqlRes.helpfulCount === 'number') {
+          updatedCount = sqlRes.helpfulCount;
+        }
       }
     } catch {
       // offline fallback continues cleanly
     }
-  }
-
-  try {
-    if (isFirebaseConfigured && db) {
-      const docRef = doc(collection(db, 'course_reviews'), reviewId);
-      await setDoc(docRef, { helpfulCount: updatedCount }, { merge: true });
-    }
-  } catch {
-    // silent offline fallback
   }
 
   return updatedCount;

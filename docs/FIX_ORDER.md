@@ -82,4 +82,4 @@ These do not block launch but give the biggest UX wins. Run after Critical/High 
 2. After each fix, run `npm run build` and `npx tsc --noEmit`. Both must stay green.
 3. Where the project conventions in `CLAUDE.md` apply (they do), add a regression test with the fix. The repo currently has no test runner; the first fix that adds tests should also add a minimal test setup (Vitest fits Vite). That is a scope decision for Linford, so it is called out rather than assumed.
 4. Do not batch unrelated fixes into one commit; keep each bug isolated so a regression is easy to bisect.
-5. Re-verify the security items (1-4) in a fresh build and confirm no secret strings remain: `npm run build && grep -rE "NeuroGrowth2@|jyvwrdibocdiicaurfrj|AIzaSy" dist` should return nothing after Prompts 01-03.
+5. Re-verify the security items (1-4) in a fresh build and confirm no secret strings remain: `npm run build && grep -rE "[REDACTED — rotated retired password]|jyvwrdibocdiicaurfrj|AIzaSy" dist` should return nothing after Prompts 01-03.

@@ -15,7 +15,7 @@ NeuroGrowth Labs is a single-page marketing and lead-capture site for an AI infr
 
 **Overall state:** Ships and renders, but carries three classes of real defect.
 
-1. **Security exposure (critical).** A hardcoded super-admin password (`NeuroGrowth2@`) and a client-side admin bypass live in `src/components/AuthContext.tsx` and are compiled into the public JavaScript bundle. The Supabase URL + anon key and a live Firebase web API key are committed to the repo and shipped to the browser. The recommended Supabase RLS policy the app tells operators to run (`src/pages/Portal.tsx:1301`) grants public read/write to every table, so contact submissions and partner applications (names, emails, messages) are world-readable by anyone holding the anon key.
+1. **Security exposure (critical).** A hardcoded super-admin password (`[REDACTED — rotated retired password]`) and a client-side admin bypass live in `src/components/AuthContext.tsx` and are compiled into the public JavaScript bundle. The Supabase URL + anon key and a live Firebase web API key are committed to the repo and shipped to the browser. The recommended Supabase RLS policy the app tells operators to run (`src/pages/Portal.tsx:1301`) grants public read/write to every table, so contact submissions and partner applications (names, emails, messages) are world-readable by anyone holding the anon key.
 
 2. **Routing 404s (high).** Three prominent call-to-action buttons ("Explore Our Platforms", "Explore Platforms", "Explore Our Ecosystem") navigate to `/platforms`, but no `/platforms` route exists and there is no catch-all `*` route. The result is a blank page. This is the "redirect links produce 404" symptom described in the audit brief.
 
@@ -74,7 +74,7 @@ The Portal admin dashboard reads Supabase first, then Firestore, then `localStor
 
 - Supabase email/password is the real auth path.
 - `super_admin` is granted client-side by matching one of two hardcoded emails (`AuthContext.tsx:61`, `:117`, `:192`).
-- A hardcoded fallback (`simao@neurogrowthlabs.co.za` / `NeuroGrowth2@`) sets `localStorage.local_admin_session = 'true'` and grants `super_admin` with no server involved (`AuthContext.tsx:157-166`).
+- A hardcoded fallback (`simao@neurogrowthlabs.co.za` / `[REDACTED — rotated retired password]`) sets `localStorage.local_admin_session = 'true'` and grants `super_admin` with no server involved (`AuthContext.tsx:157-166`).
 - Firestore rules recognize a different admin email (`lusimadio12@gmail.com`, `firestore.rules:57`) than the app's hardcoded pair, so the two systems disagree on who is an admin.
 
 ---

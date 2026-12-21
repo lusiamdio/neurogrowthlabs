@@ -25,17 +25,7 @@ export class ErrorBoundary extends React.Component<Props, State> {
 
   public render() {
     if (this.state.hasError) {
-      let errorMessage = this.state.error?.message || 'An unexpected error occurred.';
-      
-      // Try to parse Firestore error info if it's JSON
-      try {
-        const parsed = JSON.parse(errorMessage);
-        if (parsed.error && parsed.operationType) {
-          errorMessage = `Firestore Error (${parsed.operationType}): ${parsed.error}`;
-        }
-      } catch (e) {
-        // Not JSON, ignore
-      }
+      const errorMessage = this.state.error?.message || 'An unexpected error occurred.';
 
       return (
         <div className="min-h-screen flex items-center justify-center bg-midnight-black text-white p-4">

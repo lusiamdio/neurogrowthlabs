@@ -17,7 +17,7 @@ Context:
 This is a React 19 + Vite SPA. Auth runs through Supabase in `src/components/AuthContext.tsx`. A local dev bypass was left in production and is compiled into the public JS bundle.
 
 Problem:
-`loginWithEmail` in `src/components/AuthContext.tsx` (around lines 153-184) contains a hardcoded email `simao@neurogrowthlabs.co.za` and password `NeuroGrowth2@`. On Supabase auth failure it sets `localStorage.local_admin_session = 'true'` and grants `super_admin`. This password ships to every visitor.
+`loginWithEmail` in `src/components/AuthContext.tsx` (around lines 153-184) contains a hardcoded email `simao@neurogrowthlabs.co.za` and password `[REDACTED — rotated retired password]`. On Supabase auth failure it sets `localStorage.local_admin_session = 'true'` and grants `super_admin`. This password ships to every visitor.
 
 Files:
 - `src/components/AuthContext.tsx`
@@ -30,11 +30,11 @@ Do not modify unrelated files. Do not change the Supabase auth flow. Do not chan
 
 Acceptance Criteria:
 - No literal password remains anywhere in `src`.
-- `grep -r "NeuroGrowth2@" src` returns nothing.
+- `grep -r "[REDACTED — rotated retired password]" src` returns nothing.
 - Build succeeds, typecheck clean.
 - Logging in with valid Supabase credentials still works; invalid credentials show an error.
 
-Follow-up (outside AI Studio): rotate the password `NeuroGrowth2@` at Supabase since it is already in git history.
+Follow-up (outside AI Studio): rotate the password `[REDACTED — rotated retired password]` at Supabase since it is already in git history.
 
 ---
 

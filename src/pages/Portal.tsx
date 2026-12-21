@@ -1,24 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../components/AuthContext';
 import { useNavigate } from 'react-router-dom';
-import { 
-  collection, 
-  getDocs, 
-  doc, 
-  setDoc,
-  addDoc,
-  deleteDoc, 
-  updateDoc, 
-  serverTimestamp,
-  query,
-  orderBy 
-} from 'firebase/firestore';
-import { db, isFirebaseConfigured } from '../firebase';
 import { supabase } from '../supabase';
 import { copyToClipboard } from '../utils/clipboard';
 import productionSchemaSql from '../../server/db/production_schema.sql?raw';
 import {
-  getAdminAuthStatus,
   fetchPublishedWebinars,
   fetchPortalRegistrationsFromSql,
   fetchPortalPartnersFromSql,
@@ -46,14 +32,13 @@ function normalizeDbId(id: string | number): string | number {
 }
 
 export default function Portal() {
-  const { user, userRole, loading, loginWithEmail, claimAdminAccess, registerWithEmail, logout } = useAuth();
+  const { user, userRole, loading, loginWithEmail, registerWithEmail, logout } = useAuth();
   const navigate = useNavigate();
 
   // Authentication states
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [isRegistering, setIsRegistering] = useState(false);
-  const [needsPasscodeClaim, setNeedsPasscodeClaim] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authSubmitting, setAuthSubmitting] = useState(false);
 
@@ -63,7 +48,7 @@ export default function Portal() {
   // Search filter
   const [searchTerm, setSearchTerm] = useState('');
 
-  // Firestore Collections States
+  // Collections States
   const [webinars, setWebinars] = useState<any[]>([]);
   const [registrations, setRegistrations] = useState<any[]>([]);
   const [partners, setPartners] = useState<any[]>([]);
@@ -112,25 +97,16 @@ export default function Portal() {
     // 1. Webinars
     let webinarsList: any[] = [];
     try {
-      try {
-        const sqlWebinars = await fetchPublishedWebinars();
-        if (Array.isArray(sqlWebinars) && sqlWebinars.length > 0) {
-          webinarsList = sqlWebinars;
-        } else {
-          const { data, error } = await supabase
-            .from('webinars')
-            .select('*')
-            .order('created_at', { ascending: false });
-          if (error) throw error;
-          webinarsList = data || [];
-        }
-      } catch (sErr) {
-        console.warn("SQL/Supabase webinars fetch failed, trying Firebase Firestore:", sErr);
-        anyFailure = true;
-        if (!isFirebaseConfigured) throw sErr;
-        const webinarsQuery = query(collection(db, 'webinars'));
-        const webinarsSnap = await getDocs(webinarsQuery);
-        webinarsList = webinarsSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      const sqlWebinars = await fetchPublishedWebinars();
+      if (Array.isArray(sqlWebinars) && sqlWebinars.length > 0) {
+        webinarsList = sqlWebinars;
+      } else {
+        const { data, error } = await supabase
+          .from('webinars')
+          .select('*')
+          .order('created_at', { ascending: false });
+        if (error) throw error;
+        webinarsList = data || [];
       }
     } catch (err) {
       console.warn("All database checks failed for webinars. Loading fallback cache.", err);
@@ -151,36 +127,28 @@ export default function Portal() {
     // 2. Registrations
     let regList: any[] = [];
     try {
-      try {
-        let rows = await fetchPortalRegistrationsFromSql();
-        if (rows === null) {
-          const { data, error } = await supabase
-            .from('webinar_registrations')
-            .select('*')
-            .order('created_at', { ascending: false });
-          if (error) throw error;
-          rows = data || [];
-        }
-        regList = rows.map((r: any) => ({
-          id: r.id,
-          fullName: r.fullName || r.full_name,
-          email: r.email,
-          organization: r.organization,
-          title: r.title,
-          country: r.country,
-          interestSector: r.interestSector || r.interest_sector,
-          comments: r.comments,
-          track: r.track,
-          status: r.status,
-          created_at: r.created_at,
-        }));
-      } catch (sErr) {
-        console.warn("SQL/Supabase webinar registrations fetch failed, trying Firebase Firestore:", sErr);
-        anyFailure = true;
-        if (!isFirebaseConfigured) throw sErr;
-        const regSnap = await getDocs(collection(db, 'webinar_registrations'));
-        regList = regSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      let rows = await fetchPortalRegistrationsFromSql();
+      if (rows === null) {
+        const { data, error } = await supabase
+          .from('webinar_registrations')
+          .select('*')
+          .order('created_at', { ascending: false });
+        if (error) throw error;
+        rows = data || [];
       }
+      regList = rows.map((r: any) => ({
+        id: r.id,
+        fullName: r.fullName || r.full_name,
+        email: r.email,
+        organization: r.organization,
+        title: r.title,
+        country: r.country,
+        interestSector: r.interestSector || r.interest_sector,
+        comments: r.comments,
+        track: r.track,
+        status: r.status,
+        created_at: r.created_at,
+      }));
     } catch (err) {
       console.warn("All database checks failed for webinar registrations. Loading fallback cache.", err);
       anyFailure = true;
@@ -200,33 +168,25 @@ export default function Portal() {
     // 3. Partners
     let partnersList: any[] = [];
     try {
-      try {
-        let rows = await fetchPortalPartnersFromSql();
-        if (rows === null) {
-          const { data, error } = await supabase
-            .from('partner_applications')
-            .select('*')
-            .order('created_at', { ascending: false });
-          if (error) throw error;
-          rows = data || [];
-        }
-        partnersList = rows.map(p => ({
-          id: p.id,
-          orgName: p.orgName || p.org_name || p.company,
-          orgType: p.orgType || p.org_type || p.type,
-          domainStack: p.domainStack || p.domain_stack || p.country || p.interest,
-          collabGoal: p.collabGoal || p.collab_goal || p.objectives,
-          repName: p.repName || p.rep_name || p.company,
-          email: p.email,
-          status: p.status
-        }));
-      } catch (sErr) {
-        console.warn("SQL/Supabase partner applications fetch failed, trying Firebase Firestore:", sErr);
-        anyFailure = true;
-        if (!isFirebaseConfigured) throw sErr;
-        const partnersSnap = await getDocs(collection(db, 'partner_applications'));
-        partnersList = partnersSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      let rows = await fetchPortalPartnersFromSql();
+      if (rows === null) {
+        const { data, error } = await supabase
+          .from('partner_applications')
+          .select('*')
+          .order('created_at', { ascending: false });
+        if (error) throw error;
+        rows = data || [];
       }
+      partnersList = rows.map(p => ({
+        id: p.id,
+        orgName: p.orgName || p.org_name || p.company,
+        orgType: p.orgType || p.org_type || p.type,
+        domainStack: p.domainStack || p.domain_stack || p.country || p.interest,
+        collabGoal: p.collabGoal || p.collab_goal || p.objectives,
+        repName: p.repName || p.rep_name || p.company,
+        email: p.email,
+        status: p.status
+      }));
     } catch (err) {
       console.warn("All database checks failed for partners. Loading fallback cache.", err);
       anyFailure = true;
@@ -246,32 +206,24 @@ export default function Portal() {
     // 4. Contacts
     let contactsList: any[] = [];
     try {
-      try {
-        let rows = await fetchPortalContactsFromSql();
-        if (rows === null) {
-          const { data, error } = await supabase
-            .from('contact_submissions')
-            .select('*')
-            .order('created_at', { ascending: false });
-          if (error) throw error;
-          rows = data || [];
-        }
-        contactsList = rows.map(c => ({
-          id: c.id,
-          fullName: c.fullName || c.full_name,
-          organization: c.organization,
-          email: c.email,
-          inquiryType: c.inquiryType || c.inquiry_type,
-          message: c.message,
-          status: c.status
-        }));
-      } catch (sErr) {
-        console.warn("SQL/Supabase contact submissions fetch failed, trying Firebase Firestore:", sErr);
-        anyFailure = true;
-        if (!isFirebaseConfigured) throw sErr;
-        const contactsSnap = await getDocs(collection(db, 'contact_submissions'));
-        contactsList = contactsSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      let rows = await fetchPortalContactsFromSql();
+      if (rows === null) {
+        const { data, error } = await supabase
+          .from('contact_submissions')
+          .select('*')
+          .order('created_at', { ascending: false });
+        if (error) throw error;
+        rows = data || [];
       }
+      contactsList = rows.map(c => ({
+        id: c.id,
+        fullName: c.fullName || c.full_name,
+        organization: c.organization,
+        email: c.email,
+        inquiryType: c.inquiryType || c.inquiry_type,
+        message: c.message,
+        status: c.status
+      }));
     } catch (err) {
       console.warn("All database checks failed for contact inquiries. Loading fallback cache.", err);
       anyFailure = true;
@@ -291,24 +243,16 @@ export default function Portal() {
     // 5. Subscriptions
     let subList: any[] = [];
     try {
-      try {
-        let rows = await fetchPortalSubscriptionsFromSql();
-        if (rows === null) {
-          const { data, error } = await supabase
-            .from('subscriptions')
-            .select('*')
-            .order('created_at', { ascending: false });
-          if (error) throw error;
-          rows = data || [];
-        }
-        subList = rows;
-      } catch (sErr) {
-        console.warn("SQL/Supabase subscriptions fetch failed, trying Firebase Firestore:", sErr);
-        anyFailure = true;
-        if (!isFirebaseConfigured) throw sErr;
-        const subSnap = await getDocs(collection(db, 'subscriptions'));
-        subList = subSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      let rows = await fetchPortalSubscriptionsFromSql();
+      if (rows === null) {
+        const { data, error } = await supabase
+          .from('subscriptions')
+          .select('*')
+          .order('created_at', { ascending: false });
+        if (error) throw error;
+        rows = data || [];
       }
+      subList = rows;
     } catch (err) {
       console.warn("All database checks failed for subscriptions. Loading fallback cache.", err);
       anyFailure = true;
@@ -332,16 +276,6 @@ export default function Portal() {
   useEffect(() => {
     if (user && userRole === 'super_admin') {
       fetchAllData();
-    } else if (!loading) {
-      getAdminAuthStatus()
-        .then((status) => {
-          if (status?.needsClaim) {
-            setNeedsPasscodeClaim(true);
-          } else {
-            setNeedsPasscodeClaim(false);
-          }
-        })
-        .catch(() => {});
     }
   }, [user, userRole, loading]);
 
@@ -353,23 +287,14 @@ export default function Portal() {
     setAuthSubmitting(true);
 
     try {
-      if (needsPasscodeClaim) {
-        await claimAdminAccess(email, password);
-        setNeedsPasscodeClaim(false);
-      } else if (isRegistering) {
+      if (isRegistering) {
         await registerWithEmail(email, password);
       } else {
         await loginWithEmail(email, password);
       }
     } catch (err: any) {
       console.error("Auth action failed:", err);
-      if (err?.needsClaim) {
-        setNeedsPasscodeClaim(true);
-        setAuthError(
-          err.message ||
-            'No preview Super Admin passcode has been initialized yet. Enter an 8+ character passcode below to claim this session.'
-        );
-      } else if (err.code === 'auth/user-not-found' || err.code === 'auth/wrong-password' || err.code === 'auth/invalid-credential') {
+      if (err.code === 'auth/user-not-found' || err.code === 'auth/wrong-password' || err.code === 'auth/invalid-credential') {
         setAuthError("Invalid super admin email or password.");
       } else if (err.code === 'auth/email-already-in-use') {
         setAuthError("Email already registered in system.");
@@ -399,19 +324,7 @@ export default function Portal() {
         createdAt: new Date().toISOString()
       };
 
-      // 1. Dual-write to Firebase when configured
-      if (isFirebaseConfigured) {
-        try {
-          await addDoc(collection(db, 'webinars'), {
-            ...newWebinar,
-            createdAt: serverTimestamp()
-          });
-        } catch (fErr) {
-          console.warn("Firebase webinar create failed:", fErr);
-        }
-      }
-
-      // 2. Dual-write via SQL Express API + Supabase fallback
+      // 1. Write via SQL Express API + Supabase fallback
       try {
         const created = await createWebinarViaSql(newWebinar);
         if (!created) {
@@ -460,14 +373,6 @@ export default function Portal() {
       confirmLabel: 'Delete Webinar',
       onConfirm: async () => {
         try {
-          if (isFirebaseConfigured) {
-            try {
-              await deleteDoc(doc(db, 'webinars', id));
-            } catch (fErr) {
-              console.warn("Firebase webinar delete failed:", fErr);
-            }
-          }
-
           try {
             const deletedViaSql = await deleteWebinarViaSql(id);
             if (!deletedViaSql) {
@@ -500,17 +405,7 @@ export default function Portal() {
   // Update Partner Application Status
   const handleUpdatePartnerStatus = async (id: string, newStatus: string) => {
     try {
-      if (isFirebaseConfigured) {
-        try {
-          await updateDoc(doc(db, 'partner_applications', id), {
-            status: newStatus
-          });
-        } catch (fErr) {
-          console.warn("Firebase partner status update failed:", fErr);
-        }
-      }
-
-      // 2. SQL API + Supabase update
+      // 1. SQL API + Supabase update
       try {
         const updatedViaSql = await updatePartnerStatusViaSql(id, newStatus);
         if (!updatedViaSql) {
@@ -552,15 +447,7 @@ export default function Portal() {
       confirmLabel: 'Delete Application',
       onConfirm: async () => {
         try {
-          if (isFirebaseConfigured) {
-            try {
-              await deleteDoc(doc(db, 'partner_applications', id));
-            } catch (fErr) {
-              console.warn("Firebase partner delete failed:", fErr);
-            }
-          }
-
-          // 2. SQL API + Supabase delete
+          // 1. SQL API + Supabase delete
           try {
             const deletedViaSql = await deletePartnerViaSql(id);
             if (!deletedViaSql) {
@@ -595,17 +482,7 @@ export default function Portal() {
   const handleToggleContactStatus = async (id: string, currentStatus: string) => {
     const nextStatus = currentStatus === 'unread' ? 'read' : 'unread';
     try {
-      if (isFirebaseConfigured) {
-        try {
-          await updateDoc(doc(db, 'contact_submissions', id), {
-            status: nextStatus
-          });
-        } catch (fErr) {
-          console.warn("Firebase contact status update failed:", fErr);
-        }
-      }
-
-      // 2. SQL API + Supabase update
+      // 1. SQL API + Supabase update
       try {
         const updatedViaSql = await updateContactStatusViaSql(id, nextStatus);
         if (!updatedViaSql) {
@@ -647,14 +524,6 @@ export default function Portal() {
       confirmLabel: 'Delete Inquiry',
       onConfirm: async () => {
         try {
-          if (isFirebaseConfigured) {
-            try {
-              await deleteDoc(doc(db, 'contact_submissions', id));
-            } catch (fErr) {
-              console.warn("Firebase contact delete failed:", fErr);
-            }
-          }
-
           try {
             const deletedViaSql = await deleteContactViaSql(id);
             if (!deletedViaSql) {
@@ -692,14 +561,6 @@ export default function Portal() {
       confirmLabel: 'Remove Subscriber',
       onConfirm: async () => {
         try {
-          if (isFirebaseConfigured) {
-            try {
-              await deleteDoc(doc(db, 'subscriptions', id));
-            } catch (fErr) {
-              console.warn("Firebase subscription delete failed:", fErr);
-            }
-          }
-
           try {
             const deletedViaSql = await deleteSubscriberViaSql(id);
             if (!deletedViaSql) {
@@ -818,9 +679,7 @@ export default function Portal() {
                 </div>
                 <h2 className="text-2xl font-bold text-white mb-1">Super Admin Entry</h2>
                 <p className="text-quantum-silver text-sm mb-6">
-                  {needsPasscodeClaim
-                    ? 'Initialize an 8+ character Super Admin passcode for this preview session'
-                    : 'Access the Neuro AI Development Operational Command Gateway'}
+                  Access the Neuro AI Development Operational Command Gateway
                 </p>
 
                 {authError && (
@@ -844,12 +703,11 @@ export default function Portal() {
                   </div>
                   <div>
                     <label className="text-[10px] font-mono text-quantum-silver uppercase tracking-wider mb-2 block">
-                      {needsPasscodeClaim ? 'New Super Admin Passcode (Min 8 chars)' : 'Security Token (Password)'}
+                      Security Token (Password)
                     </label>
                     <input 
                       type="password" 
                       required
-                      minLength={needsPasscodeClaim ? 8 : undefined}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="••••••••" 
@@ -864,29 +722,14 @@ export default function Portal() {
                   >
                     {authSubmitting
                       ? 'Authenticating...'
-                      : needsPasscodeClaim
-                        ? 'Initialize Passcode & Enter Portal'
-                        : isRegistering
-                          ? 'Initialize Register'
-                          : 'Authenticate Security Cleared Session'}
+                      : isRegistering
+                        ? 'Initialize Register'
+                        : 'Authenticate Security Cleared Session'}
                   </button>
                 </form>
 
                 <div className="mt-6 pt-6 border-t border-glass-border/30 flex justify-between items-center text-xs font-mono text-quantum-silver">
-                  {needsPasscodeClaim ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setNeedsPasscodeClaim(false);
-                        setAuthError(null);
-                      }}
-                      className="text-ai-cyan hover:underline"
-                    >
-                      Already configured? Sign In
-                    </button>
-                  ) : (
-                    <span className="text-[11px] text-quantum-silver/70">Server-Verified Gateway</span>
-                  )}
+                  <span className="text-[11px] text-quantum-silver/70">Server-Verified Gateway</span>
                   <button type="button" onClick={() => navigate('/')} className="hover:text-white transition-colors flex items-center gap-1">
                     <ArrowLeft className="w-3 h-3" /> Exit Gateway
                   </button>

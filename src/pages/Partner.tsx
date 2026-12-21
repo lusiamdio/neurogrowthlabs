@@ -1,7 +1,5 @@
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
-import { db, isFirebaseConfigured } from '../firebase';
 import { postPartnerApplication } from '../services/sqlApiClient';
 import Navbar from '../components/sections/Navbar';
 import Footer from '../components/sections/Footer';
@@ -201,20 +199,7 @@ export default function Partner() {
     if (!formData.company || !formData.email) return;
     setIsSubmitting(true);
     try {
-      // 1. Dual-write to Firebase when configured
-      if (isFirebaseConfigured) {
-        try {
-          await addDoc(collection(db, 'partner_applications'), {
-            ...formData,
-            status: 'pending',
-            createdAt: serverTimestamp()
-          });
-        } catch (fErr) {
-          console.warn("Firebase partner application save failed:", fErr);
-        }
-      }
-
-      // 2. Write via SQL Backend API (/api/v1/sql/partner-applications) + Supabase fallback
+      // 1. Write via SQL Backend API (/api/v1/sql/partner-applications) + Supabase fallback
       try {
         await postPartnerApplication({
           company: formData.company,

@@ -17,65 +17,75 @@ import {
   type TableLens,
   type VoiceName,
 } from './server/geminiRotator.ts';
-import { sqlBackendRouter, verifyBearerSubject } from './server/routes/sqlBackend.ts';
-
-function isPrivateOrLocalHostname(hostname: string): boolean {
-  const lower = hostname.toLowerCase();
-  return (
-    lower === 'localhost' ||
-    lower === '::1' ||
-    lower === '[::1]' ||
-    lower.startsWith('127.') ||
-    lower.startsWith('10.') ||
-    lower.startsWith('169.254.') ||
-    lower.startsWith('192.168.') ||
-    /^172\.(1[6-9]|2\d|3[0-1])\./.test(lower)
-  );
-}
-
-function normalizeSupabaseUrl(raw?: string): string {
-  const fallback = 'https://jyvwrdibocdiicaurfrj.supabase.co';
-  if (!raw) return fallback;
-  const candidate = raw.trim().replace(/^['"]|['"]$/g, '');
-  if (!candidate) return fallback;
-  try {
-    let parsed = new URL(candidate);
-    if (parsed.hostname.endsWith('google.com') && parsed.pathname === '/url') {
-      const inner = parsed.searchParams.get('q') || parsed.searchParams.get('url');
-      if (inner) {
-        parsed = new URL(inner);
-      }
-    }
-    if (
-      parsed.protocol === 'https:' &&
-      !parsed.hostname.endsWith('google.com') &&
-      !isPrivateOrLocalHostname(parsed.hostname)
-    ) {
-      return parsed.origin;
-    }
-  } catch {
-    // Fall back to canonical project URL
-  }
-  return fallback;
-}
+import {
+  resolveSupabaseConfig,
+  sqlBackendRouter,
+  verifyBearerSubject,
+} from './server/routes/sqlBackend.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const VALID_LENSES: TableLens[] = ['comprehensive', 'technical', 'governance', 'implementation'];
-const SUPABASE_PROXY_TARGET = normalizeSupabaseUrl(
-  process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL
-);
 const ALLOWED_SUPABASE_PREFIXES = ['/auth/', '/rest/', '/storage/', '/functions/', '/realtime/'];
+const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 
-function createRateLimiter(options: { windowMs: number; max: number; message: string }) {
+function getSupabaseProxyTarget(): string | null {
+  return resolveSupabaseConfig().url;
+}
+
+function buildContentSecurityPolicy(): string {
+  const supabaseTarget = getSupabaseProxyTarget();
+  const scriptSrc = IS_PRODUCTION
+    ? "'self' 'unsafe-inline'"
+    : "'self' 'unsafe-inline' 'unsafe-eval'";
+  const connectSources = [
+    "'self'",
+    'https://*.supabase.co',
+    'wss://*.supabase.co',
+    'https://*.googleapis.com',
+    'https://www.googleapis.com',
+  ];
+  if (supabaseTarget) {
+    connectSources.push(supabaseTarget);
+    try {
+      const wsOrigin = new URL(supabaseTarget);
+      wsOrigin.protocol = 'wss:';
+      connectSources.push(wsOrigin.origin);
+    } catch {
+      // ignore invalid origin
+    }
+  }
+  return [
+    "default-src 'self'",
+    `script-src ${scriptSrc}`,
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' data: https://fonts.gstatic.com",
+    "img-src 'self' data: blob: https:",
+    "media-src 'self' blob: data:",
+    "frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com",
+    `connect-src ${connectSources.join(' ')}`,
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+  ].join('; ');
+}
+
+function createRateLimiter(options: {
+  windowMs: number;
+  max: number;
+  message: string;
+  keyGenerator?: (req: express.Request, res: express.Response) => string;
+}) {
   const hits = new Map<string, { count: number; resetAt: number }>();
 
   return (req: express.Request, res: express.Response, next: express.NextFunction) => {
-    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const key = options.keyGenerator
+      ? options.keyGenerator(req, res)
+      : `ip:${req.ip || req.socket.remoteAddress || 'unknown'}`;
     const now = Date.now();
-    const record = hits.get(ip);
+    const record = hits.get(key);
 
     if (!record || record.resetAt <= now) {
-      hits.set(ip, { count: 1, resetAt: now + options.windowMs });
+      hits.set(key, { count: 1, resetAt: now + options.windowMs });
       if (hits.size > 5000) {
         for (const [k, v] of hits) {
           if (v.resetAt <= now) hits.delete(k);
@@ -106,6 +116,11 @@ function parseLens(raw: unknown): TableLens {
     return raw as TableLens;
   }
   return 'comprehensive';
+}
+
+function extractBearerToken(req: express.Request): string {
+  const authHeader = req.headers.authorization || '';
+  return authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
 }
 
 function formatApiError(err: unknown): { status: number; error: string } {
@@ -147,12 +162,74 @@ function formatApiError(err: unknown): { status: number; error: string } {
   };
 }
 
+async function resolveOptionalAuth(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+) {
+  const token = extractBearerToken(req);
+  if (!token) {
+    next();
+    return;
+  }
+  const subject = await verifyBearerSubject(token);
+  if (subject) {
+    res.locals.authSubject = subject;
+  }
+  next();
+}
+
+async function requireAuthSubject(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+) {
+  const existing = res.locals.authSubject;
+  if (existing) {
+    next();
+    return;
+  }
+  const token = extractBearerToken(req);
+  const subject = await verifyBearerSubject(token);
+  if (!subject) {
+    res.status(401).json({ error: 'Authenticated session is required for this operation.' });
+    return;
+  }
+  res.locals.authSubject = subject;
+  next();
+}
+
+function userOrIpKey(req: express.Request, res: express.Response): string {
+  const subject = res.locals.authSubject as { userId?: string } | undefined;
+  if (subject?.userId) {
+    return `user:${subject.userId}`;
+  }
+  return `ip:${req.ip || req.socket.remoteAddress || 'unknown'}`;
+}
+
 async function startServer() {
+  const supabaseCfg = resolveSupabaseConfig();
+  if (!supabaseCfg.configured) {
+    console.error(
+      '[Config Error] Supabase URL or Anon Key is missing. Set SUPABASE_URL (or VITE_SUPABASE_URL) and VITE_SUPABASE_ANON_KEY in Settings > Secrets.'
+    );
+  }
+  if (!supabaseCfg.serviceRoleKey) {
+    console.warn(
+      '[Config Warning] SUPABASE_SERVICE_ROLE_KEY is not configured. Server-side exam verification, certificate issuance, and vote tallying will return 503 until set.'
+    );
+  }
+
   const app = express();
   app.disable('x-powered-by');
+  // Trust the first reverse proxy (Cloud Run / load balancer) so req.ip reflects the real client IP
+  app.set('trust proxy', 1);
 
-  // Defensive security headers (compatible with AI Studio preview iframe)
+  const cspHeader = buildContentSecurityPolicy();
+
+  // Defensive security headers (compatible with AI Studio preview iframe — no X-Frame-Options)
   app.use((_req, res, next) => {
+    res.setHeader('Content-Security-Policy', cspHeader);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
@@ -161,18 +238,28 @@ async function startServer() {
 
   // Same-origin Supabase proxy with strict target origin & path pinning
   app.use('/api/supabase', express.raw({ type: '*/*', limit: '5mb' }), async (req, res) => {
+    const supabaseTarget = getSupabaseProxyTarget();
+    if (!supabaseTarget) {
+      res.setHeader('x-supabase-proxy', '1');
+      res.status(503).json({
+        error: 'Supabase is not configured. Set SUPABASE_URL (or VITE_SUPABASE_URL) in Settings > Secrets.',
+        code: 'supabase_unconfigured',
+      });
+      return;
+    }
+
     const incomingPath = req.url || '/';
     let parsedTarget: URL;
     try {
       const normalizedRelPath = incomingPath.startsWith('/') ? incomingPath : `/${incomingPath}`;
-      parsedTarget = new URL(normalizedRelPath, SUPABASE_PROXY_TARGET);
+      parsedTarget = new URL(normalizedRelPath, supabaseTarget);
     } catch {
       res.status(400).json({ error: 'Invalid Supabase proxy path.' });
       return;
     }
 
     if (
-      parsedTarget.origin !== SUPABASE_PROXY_TARGET ||
+      parsedTarget.origin !== supabaseTarget ||
       !ALLOWED_SUPABASE_PREFIXES.some((prefix) => parsedTarget.pathname.startsWith(prefix))
     ) {
       res.status(400).json({ error: 'Blocked proxy target outside authorized Supabase endpoints.' });
@@ -240,11 +327,6 @@ async function startServer() {
 
   app.use(express.json({ limit: '1mb' }));
 
-  const authRateLimiter = createRateLimiter({
-    windowMs: 15 * 60 * 1000,
-    max: 15,
-    message: 'Too many authentication attempts. Please retry shortly.',
-  });
   const intakeRateLimiter = createRateLimiter({
     windowMs: 15 * 60 * 1000,
     max: 40,
@@ -254,15 +336,15 @@ async function startServer() {
     windowMs: 15 * 60 * 1000,
     max: 20,
     message: 'Email dispatch rate limit reached. Please retry shortly.',
+    keyGenerator: userOrIpKey,
   });
   const aiSynthesisRateLimiter = createRateLimiter({
     windowMs: 15 * 60 * 1000,
     max: 25,
     message: 'Research AI generation quota reached. Please wait shortly.',
+    keyGenerator: userOrIpKey,
   });
 
-  app.use('/api/v1/sql/admin/auth/login', authRateLimiter);
-  app.use('/api/v1/sql/admin/auth/claim', authRateLimiter);
   app.post('/api/v1/sql/subscriptions', intakeRateLimiter);
   app.post('/api/v1/sql/contact-submissions', intakeRateLimiter);
   app.post('/api/v1/sql/partner-applications', intakeRateLimiter);
@@ -278,159 +360,169 @@ async function startServer() {
     });
   });
 
-  app.post('/api/notifications/email', emailRateLimiter, async (req, res) => {
-    const authHeader = req.headers.authorization || '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    const subjectAuth = await verifyBearerSubject(token);
-    if (!subjectAuth) {
-      res.status(401).json({ error: 'Authenticated session is required to dispatch transactional emails.' });
-      return;
-    }
+  app.post(
+    '/api/notifications/email',
+    requireAuthSubject,
+    emailRateLimiter,
+    async (req, res) => {
+      const subjectAuth = res.locals.authSubject as {
+        email: string;
+        userId: string;
+        isAdmin: boolean;
+      };
 
-    const { toEmail, toName, subject, htmlContent, textContent, type } = req.body ?? {};
-    if (typeof toEmail !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(toEmail.trim())) {
-      res.status(400).json({ error: 'A valid recipient email address is required.' });
-      return;
-    }
-    const cleanRecipientEmail = toEmail.trim().toLowerCase();
-    if (!subjectAuth.isAdmin && cleanRecipientEmail !== subjectAuth.email.toLowerCase()) {
-      res.status(403).json({ error: 'Learners may only dispatch transactional notifications to their own verified email.' });
-      return;
-    }
+      const { toEmail, toName, subject, htmlContent, textContent, type } = req.body ?? {};
+      if (typeof toEmail !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(toEmail.trim())) {
+        res.status(400).json({ error: 'A valid recipient email address is required.' });
+        return;
+      }
+      const cleanRecipientEmail = toEmail.trim().toLowerCase();
+      if (!subjectAuth.isAdmin && cleanRecipientEmail !== subjectAuth.email.toLowerCase()) {
+        res.status(403).json({
+          error: 'Learners may only dispatch transactional notifications to their own verified email.',
+        });
+        return;
+      }
 
-    if (typeof subject !== 'string' || subject.trim().length === 0 || subject.trim().length > 300) {
-      res.status(400).json({ error: 'Email subject is required (max 300 chars).' });
-      return;
-    }
-    if (typeof htmlContent === 'string' && htmlContent.length > 65000) {
-      res.status(400).json({ error: 'Email HTML payload exceeds allowed limit.' });
-      return;
-    }
+      if (typeof subject !== 'string' || subject.trim().length === 0 || subject.trim().length > 300) {
+        res.status(400).json({ error: 'Email subject is required (max 300 chars).' });
+        return;
+      }
+      if (typeof htmlContent === 'string' && htmlContent.length > 65000) {
+        res.status(400).json({ error: 'Email HTML payload exceeds allowed limit.' });
+        return;
+      }
 
-    const cleanSubject = subject.trim().slice(0, 300);
-    const cleanTextBody =
-      typeof textContent === 'string' && textContent.trim().length > 0
-        ? textContent.slice(0, 10000)
-        : cleanSubject;
-    const cleanHtmlBody =
-      typeof htmlContent === 'string' && htmlContent.length > 0
-        ? htmlContent.slice(0, 65000)
-        : undefined;
-    const cleanType = typeof type === 'string' ? type.slice(0, 40) : 'notification';
+      const cleanSubject = subject.trim().slice(0, 300);
+      const cleanTextBody =
+        typeof textContent === 'string' && textContent.trim().length > 0
+          ? textContent.slice(0, 10000)
+          : cleanSubject;
+      const cleanHtmlBody =
+        typeof htmlContent === 'string' && htmlContent.length > 0
+          ? htmlContent.slice(0, 65000)
+          : undefined;
+      const cleanType = typeof type === 'string' ? type.slice(0, 40) : 'notification';
 
-    const postmarkToken = process.env.POSTMARK_SERVER_TOKEN?.trim();
-    if (postmarkToken) {
+      const resendKey = process.env.RESEND_API_KEY?.trim();
+      if (resendKey) {
+        const resendFrom =
+          process.env.RESEND_FROM_EMAIL?.trim() ||
+          'Neuro AI Development Sovereign Academy <onboarding@resend.dev>';
+        try {
+          const upstream = await fetch('https://api.resend.com/emails', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${resendKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              from: resendFrom,
+              to: [cleanRecipientEmail],
+              subject: cleanSubject,
+              text: cleanTextBody,
+              ...(cleanHtmlBody ? { html: cleanHtmlBody } : {}),
+            }),
+            signal: AbortSignal.timeout(10000),
+          });
+
+          let resendData: { id?: string; message?: string; name?: string } | null = null;
+          try {
+            resendData = (await upstream.json()) as {
+              id?: string;
+              message?: string;
+              name?: string;
+            };
+          } catch {
+            resendData = null;
+          }
+
+          if (upstream.ok) {
+            res.json({
+              status: 'delivered',
+              provider: 'Resend',
+              messageId: resendData?.id,
+              type: cleanType,
+            });
+            return;
+          }
+
+          console.warn(
+            `[Resend Relay] Provider returned ${upstream.status}:`,
+            resendData?.message || resendData?.name || 'Rejected by Resend API'
+          );
+          res.json({
+            status: 'simulated',
+            provider: 'Resend',
+            providerStatus: upstream.status,
+          });
+          return;
+        } catch (err) {
+          console.warn('[Resend Relay] Upstream error:', err instanceof Error ? err.message : err);
+          res.json({ status: 'simulated', provider: 'Resend' });
+          return;
+        }
+      }
+
+      const sendgridKey = process.env.SENDGRID_API_KEY?.trim();
+      if (!sendgridKey || !sendgridKey.startsWith('SG.')) {
+        res.json({
+          status: 'simulated',
+          provider: 'Sandbox',
+          message:
+            'Email logged in sandbox delivery mode (configure RESEND_API_KEY in Secrets for live sending).',
+        });
+        return;
+      }
+
       try {
-        const upstream = await fetch('https://api.postmarkapp.com/email', {
+        const upstream = await fetch('https://api.sendgrid.com/v3/mail/send', {
           method: 'POST',
           headers: {
-            Accept: 'application/json',
+            Authorization: `Bearer ${sendgridKey}`,
             'Content-Type': 'application/json',
-            'X-Postmark-Server-Token': postmarkToken,
           },
           body: JSON.stringify({
-            From: process.env.POSTMARK_FROM_EMAIL?.trim() || 'Lusimadio@cognisacra.co.za',
-            To: cleanRecipientEmail,
-            Subject: cleanSubject,
-            ...(cleanHtmlBody ? { HtmlBody: cleanHtmlBody } : {}),
-            TextBody: cleanTextBody,
-            MessageStream: process.env.POSTMARK_MESSAGE_STREAM?.trim() || 'outbound',
+            personalizations: [
+              {
+                to: [
+                  {
+                    email: cleanRecipientEmail,
+                    name: typeof toName === 'string' ? toName.trim().slice(0, 160) : undefined,
+                  },
+                ],
+                subject: cleanSubject,
+              },
+            ],
+            from: {
+              email: process.env.SENDGRID_SENDER_EMAIL || 'academy@neuroaidevelopment.co.za',
+              name: 'Neuro AI Development Sovereign Academy',
+            },
+            content: [
+              {
+                type: 'text/plain',
+                value: cleanTextBody,
+              },
+              ...(cleanHtmlBody ? [{ type: 'text/html', value: cleanHtmlBody }] : []),
+            ],
           }),
           signal: AbortSignal.timeout(10000),
         });
 
-        let pmData: { MessageID?: string; ErrorCode?: number; Message?: string } | null = null;
-        try {
-          pmData = (await upstream.json()) as {
-            MessageID?: string;
-            ErrorCode?: number;
-            Message?: string;
-          };
-        } catch {
-          pmData = null;
-        }
-
-        if (upstream.ok && (!pmData || pmData.ErrorCode === 0 || pmData.ErrorCode === undefined)) {
-          res.json({
-            status: 'delivered',
-            provider: 'Postmark',
-            messageId: pmData?.MessageID,
-            type: cleanType,
-          });
+        if (upstream.status === 202 || upstream.ok) {
+          res.json({ status: 'delivered', provider: 'SendGrid v3', type: cleanType });
           return;
         }
 
-        console.warn(
-          `[Postmark Relay] Provider returned ${upstream.status}:`,
-          pmData?.Message || 'Rejected by Postmark API'
-        );
-        res.json({
-          status: 'simulated',
-          provider: 'Postmark',
-          providerStatus: upstream.status,
-        });
-        return;
+        const detail = await upstream.text();
+        console.warn(`[SendGrid Relay] Provider returned ${upstream.status}:`, detail.slice(0, 300));
+        res.json({ status: 'simulated', provider: 'SendGrid v3', providerStatus: upstream.status });
       } catch (err) {
-        console.warn('[Postmark Relay] Upstream error:', err instanceof Error ? err.message : err);
-        res.json({ status: 'simulated', provider: 'Postmark' });
-        return;
+        console.warn('[SendGrid Relay] Upstream error:', err instanceof Error ? err.message : err);
+        res.json({ status: 'simulated', provider: 'SendGrid v3' });
       }
     }
-
-    const sendgridKey = process.env.SENDGRID_API_KEY?.trim();
-    if (!sendgridKey || !sendgridKey.startsWith('SG.')) {
-      res.json({
-        status: 'simulated',
-        provider: 'Postmark',
-        message: 'Email logged in sandbox delivery mode (configure POSTMARK_SERVER_TOKEN in Secrets for live sending).',
-      });
-      return;
-    }
-
-    try {
-      const upstream = await fetch('https://api.sendgrid.com/v3/mail/send', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${sendgridKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          personalizations: [
-            {
-              to: [{ email: cleanRecipientEmail, name: typeof toName === 'string' ? toName.trim().slice(0, 160) : undefined }],
-              subject: cleanSubject,
-            },
-          ],
-          from: {
-            email: process.env.SENDGRID_SENDER_EMAIL || 'academy@neuroaidevelopment.co.za',
-            name: 'Neuro AI Development Sovereign Academy',
-          },
-          content: [
-            {
-              type: 'text/plain',
-              value: cleanTextBody,
-            },
-            ...(cleanHtmlBody
-              ? [{ type: 'text/html', value: cleanHtmlBody }]
-              : []),
-          ],
-        }),
-        signal: AbortSignal.timeout(10000),
-      });
-
-      if (upstream.status === 202 || upstream.ok) {
-        res.json({ status: 'delivered', provider: 'SendGrid v3', type: cleanType });
-        return;
-      }
-
-      const detail = await upstream.text();
-      console.warn(`[SendGrid Relay] Provider returned ${upstream.status}:`, detail.slice(0, 300));
-      res.json({ status: 'simulated', provider: 'SendGrid v3', providerStatus: upstream.status });
-    } catch (err) {
-      console.warn('[SendGrid Relay] Upstream error:', err instanceof Error ? err.message : err);
-      res.json({ status: 'simulated', provider: 'SendGrid v3' });
-    }
-  });
+  );
 
   // Research chapters & cached asset inventory
   app.get('/api/research/:paperId/chapters', (req, res) => {
@@ -485,8 +577,8 @@ async function startServer() {
     });
   });
 
-  // Rotate Gemini API to synthesize structured research tables for any paper & analytical lens
-  app.post('/api/research/:paperId/tables', aiSynthesisRateLimiter, async (req, res) => {
+  // Serve cached tables freely; require authenticated session + per-user rate limit before Gemini synthesis
+  app.post('/api/research/:paperId/tables', resolveOptionalAuth, aiSynthesisRateLimiter, async (req, res) => {
     const paper = getPaperById(req.params.paperId);
     if (!paper) {
       res.status(404).json({ error: 'Research paper not found.' });
@@ -495,9 +587,30 @@ async function startServer() {
 
     const lens = parseLens(req.body?.lens ?? req.query.lens);
     const force = Boolean(req.body?.force);
+    const inlineTables = extractInlineTablesForPaper(paper);
+
+    if (!force) {
+      const cached = getCachedTables(paper.id, lens);
+      if (cached) {
+        res.json({
+          paperId: paper.id,
+          lens,
+          inlineTables,
+          generated: cached,
+          cached: true,
+        });
+        return;
+      }
+    }
+
+    if (!res.locals.authSubject) {
+      res.status(401).json({
+        error: 'Please sign in to generate new AI analytical matrices for this paper.',
+      });
+      return;
+    }
 
     try {
-      const inlineTables = extractInlineTablesForPaper(paper);
       const { payload, fromCache } = await generateStructuredTablesForPaper(paper, lens, force);
       res.json({
         paperId: paper.id,
@@ -512,8 +625,8 @@ async function startServer() {
     }
   });
 
-  // Pre-synthesize audio & return WAV URL + chapter metadata
-  app.post('/api/research/:paperId/audio', aiSynthesisRateLimiter, async (req, res) => {
+  // Serve cached audio metadata freely; require authenticated session + per-user rate limit before Gemini TTS synthesis
+  app.post('/api/research/:paperId/audio', resolveOptionalAuth, aiSynthesisRateLimiter, async (req, res) => {
     const paper = getPaperById(req.params.paperId);
     if (!paper) {
       res.status(404).json({ error: 'Research paper not found.' });
@@ -524,6 +637,14 @@ async function startServer() {
     const voice = parseVoice(req.body?.voice);
     const chapters = getChaptersForPaper(paper);
     const chapter = chapters.find((c) => c.id === chapterId) || chapters[0];
+
+    const isCached = hasCachedAudio(paper.id, chapter.id, voice);
+    if (!isCached && !res.locals.authSubject) {
+      res.status(401).json({
+        error: 'Please sign in to synthesize new audio narration for this paper.',
+      });
+      return;
+    }
 
     try {
       const result = await generateOrGetChapterAudio({
@@ -549,8 +670,8 @@ async function startServer() {
     }
   });
 
-  // Stream cached or on-demand synthesized WAV with byte-range support for scrubbing
-  app.get('/api/research/:paperId/audio/:chapterId', async (req, res) => {
+  // Stream cached WAV freely; require auth before triggering uncached Gemini TTS generation
+  app.get('/api/research/:paperId/audio/:chapterId', resolveOptionalAuth, async (req, res) => {
     const paper = getPaperById(req.params.paperId);
     if (!paper) {
       res.status(404).json({ error: 'Research paper not found.' });
@@ -560,6 +681,13 @@ async function startServer() {
     const chapters = getChaptersForPaper(paper);
     const chapter = chapters.find((c) => c.id === req.params.chapterId) || chapters[0];
     const voice = parseVoice(req.query.voice);
+
+    if (!hasCachedAudio(paper.id, chapter.id, voice) && !res.locals.authSubject) {
+      res.status(401).json({
+        error: 'Please sign in to synthesize uncached audio narration for this chapter.',
+      });
+      return;
+    }
 
     try {
       const { filePath, byteLength } = await generateOrGetChapterAudio({
@@ -609,7 +737,7 @@ async function startServer() {
     res.status(404).json({ error: 'API endpoint not found.' });
   });
 
-  if (process.env.NODE_ENV === 'production') {
+  if (IS_PRODUCTION) {
     const distDir = path.resolve(process.cwd(), 'dist');
     const indexPath = path.join(distDir, 'index.html');
     app.use(express.static(distDir));

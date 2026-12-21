@@ -16,6 +16,7 @@ import { buildStableVerificationId } from '../utils/certificateId';
 import {
   fetchUserCertificatesFromSql,
   fetchUserEnrollmentsFromSql,
+  submitCourseExamToSql,
   syncCourseEnrollmentToSql,
   syncCertificateToSql,
 } from '../services/sqlApiClient';
@@ -166,17 +167,13 @@ export default function CourseClassroom() {
     writeScopedCompletedModules(userScope, modMap);
 
     if (user) {
-      const pct = Math.round((completedModuleIds.length / Math.max(course.modules.length, 1)) * 100);
       syncCourseEnrollmentToSql({
         courseId: course.id,
-        courseTitle: course.title,
         userName: user.displayName || user.email?.split('@')[0] || 'Scholar',
-        progress: pct,
-        completed: pct >= 100 && hasPassedExam,
         completedLectures: completedModuleIds,
       }).catch(() => {});
     }
-  }, [completedModuleIds, course.id, course.title, course.modules.length, user, userScope, hasPassedExam]);
+  }, [completedModuleIds, course.id, user, userScope]);
 
   // Load reviews on mount
   useEffect(() => {
@@ -216,7 +213,7 @@ export default function CourseClassroom() {
     );
   };
 
-  const handleSubmitAssignment = () => {
+  const handleSubmitAssignment = async () => {
     const questions = course.finalAssignment.questions;
     let correctCount = 0;
 
@@ -234,38 +231,61 @@ export default function CourseClassroom() {
     existingScores[course.id] = calculatedScore;
     writeScopedExamScores(userScope, existingScores);
 
+    if (user) {
+      // Ensure latest lecture completions are synced first before server grades exam & issues certificate
+      await syncCourseEnrollmentToSql({
+        courseId: course.id,
+        userName: user.displayName || user.email?.split('@')[0] || 'Scholar',
+        completedLectures: completedModuleIds,
+      }).catch(() => null);
+
+      const serverGrade = await submitCourseExamToSql({
+        courseId: course.id,
+        userName: user.displayName || user.email?.split('@')[0] || 'Scholar',
+        answers: userAnswers,
+      }).catch(() => null);
+
+      const effectiveScore = serverGrade ? serverGrade.score : calculatedScore;
+      const effectivePassed = serverGrade ? serverGrade.passed : calculatedScore >= 70;
+      setExamScore(effectiveScore);
+      setHasPassedExam(effectivePassed);
+
+      if (effectivePassed) {
+        const issued = await syncCertificateToSql({
+          courseId: course.id,
+          recipientName: user.displayName || user.email?.split('@')[0] || 'Scholar',
+        }).catch(() => null);
+
+        const certId = issued?.certificate_id || buildStableVerificationId(course.code, user.email);
+        const verificationCode = issued?.verification_code || `VER-${certId.slice(-6)}`;
+
+        showToast(
+          issued
+            ? `Capstone Passed with ${effectiveScore}%! Verified certificate ${issued.certificate_id} issued.`
+            : `Capstone Passed with ${effectiveScore}%! Complete all modules to unlock verified certificate issuance.`
+        );
+
+        if (issued) {
+          sendCertificateReadyNotification({
+            user,
+            course,
+            certificateId: certId,
+            verificationCode,
+            issuedDate: issued.issued_at
+              ? new Date(issued.issued_at).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })
+              : new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }),
+            grade: `Pass with Honors (${effectiveScore}%)`
+          }).catch(console.warn);
+        }
+      } else {
+        showToast(`Score: ${effectiveScore}%. 70% required to certify. Review the material and retake!`);
+      }
+      return;
+    }
+
     if (calculatedScore >= 70) {
       setHasPassedExam(true);
-      showToast(`🎉 Capstone Passed with ${calculatedScore}%! Certificate unlocked.`);
-      if (user) {
-        const certId = buildStableVerificationId(course.code, user.email);
-        const verificationCode = `VER-${certId.slice(-6)}`;
-        syncCertificateToSql({
-          courseId: course.id,
-          courseTitle: course.title,
-          certificateId: certId,
-          verificationCode,
-          recipientName: user.displayName || user.email?.split('@')[0] || 'Scholar',
-        }).catch(() => {});
-
-        syncCourseEnrollmentToSql({
-          courseId: course.id,
-          courseTitle: course.title,
-          userName: user.displayName || user.email?.split('@')[0] || 'Scholar',
-          progress: Math.max(progressPercent, 100),
-          completed: true,
-          completedLectures: completedModuleIds,
-        }).catch(() => {});
-
-        sendCertificateReadyNotification({
-          user,
-          course,
-          certificateId: certId,
-          verificationCode,
-          issuedDate: new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }),
-          grade: `Pass with Honors (${calculatedScore}%)`
-        }).catch(console.warn);
-      }
+      showToast(`Capstone Passed with ${calculatedScore}%! Sign in to issue a verified registry certificate.`);
     } else {
       setHasPassedExam(false);
       showToast(`Score: ${calculatedScore}%. 70% required to certify. Review the material and retake!`);

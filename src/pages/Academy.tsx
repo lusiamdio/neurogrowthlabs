@@ -249,16 +249,13 @@ export default function Academy() {
 
       syncCourseEnrollmentToSql({
         courseId: course.id,
-        courseTitle: course.title,
         userName: user.displayName || user.email?.split('@')[0] || 'Learner',
-        progress: 0,
-        completed: false,
         completedLectures: completedModulesByCourse[course.id] || [],
       }).catch(() => {});
       
-      // Dispatch Postmark email notification
+      // Dispatch transactional enrollment email notification
       sendCourseEnrollmentNotification({ user, course }).then(() => {
-        showToast(`📧 Enrollment confirmation email dispatched to ${user.email} via Postmark!`);
+        showToast(`📧 Enrollment confirmation email dispatched to ${user.email}!`);
       }).catch(err => console.warn('Notification err:', err));
     }
 

@@ -1,13 +1,9 @@
 import { createClient } from '@supabase/supabase-js';
 
-const FALLBACK_SUPABASE_URL = 'https://jyvwrdibocdiicaurfrj.supabase.co';
-const FALLBACK_SUPABASE_ANON_KEY =
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imp5dndyZGlib2NkaWljYXVyZnJqIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODM2MjM4NjQsImV4cCI6MjA5OTE5OTg2NH0.jZFyS08mVOkv0slI3iv1eSY6JtAGeo4pwjPSqmS2Kfk';
-
-function normalizeSupabaseUrl(raw?: string): string {
-  if (!raw) return FALLBACK_SUPABASE_URL;
+function normalizeSupabaseUrl(raw?: string): string | null {
+  if (!raw) return null;
   const candidate = raw.trim().replace(/^['"]|['"]$/g, '');
-  if (!candidate) return FALLBACK_SUPABASE_URL;
+  if (!candidate) return null;
   try {
     let parsed = new URL(candidate);
     if (parsed.hostname.endsWith('google.com') && parsed.pathname === '/url') {
@@ -20,24 +16,48 @@ function normalizeSupabaseUrl(raw?: string): string {
       return parsed.origin;
     }
   } catch {
-    // Ignore malformed secret URL
+    // Ignore malformed URL
   }
-  return FALLBACK_SUPABASE_URL;
+  return null;
 }
 
-function normalizeAnonKey(raw?: string): string {
-  if (!raw) return FALLBACK_SUPABASE_ANON_KEY;
+function normalizeAnonKey(raw?: string): string | null {
+  if (!raw) return null;
   const trimmed = raw.trim().replace(/^['"]|['"]$/g, '');
-  return trimmed.startsWith('eyJ') ? trimmed : FALLBACK_SUPABASE_ANON_KEY;
+  return trimmed.startsWith('eyJ') || trimmed.startsWith('sb_publishable_') ? trimmed : null;
 }
 
-// Read from environment variables, safely unwrapping redirect links or whitespace
 const SUPABASE_URL = normalizeSupabaseUrl((import.meta as any).env?.VITE_SUPABASE_URL);
 const SUPABASE_ANON_KEY = normalizeAnonKey((import.meta as any).env?.VITE_SUPABASE_ANON_KEY);
+
+export const isSupabaseConfigured = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
+
+if (!isSupabaseConfigured && typeof console !== 'undefined') {
+  console.error(
+    '[Supabase] VITE_SUPABASE_URL and/or VITE_SUPABASE_ANON_KEY are missing or invalid. Configure them in Settings > Secrets to enable authentication and database persistence.'
+  );
+}
+
+const EFFECTIVE_URL = SUPABASE_URL || 'https://unconfigured.invalid';
+const EFFECTIVE_KEY = SUPABASE_ANON_KEY || 'unconfigured';
 
 let proxyStatus: 'unknown' | 'available' | 'unavailable' = 'unknown';
 
 const resilientSupabaseFetch: typeof fetch = async (input, init) => {
+  if (!isSupabaseConfigured || !SUPABASE_URL) {
+    return new Response(
+      JSON.stringify({
+        error:
+          'Authentication & database service is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in Settings > Secrets.',
+        code: 'supabase_unconfigured',
+      }),
+      {
+        status: 503,
+        headers: { 'Content-Type': 'application/json' },
+      }
+    );
+  }
+
   const rawUrl =
     typeof input === 'string'
       ? input
@@ -72,7 +92,6 @@ const resilientSupabaseFetch: typeof fetch = async (input, init) => {
         proxyStatus = 'available';
         return proxyRes;
       }
-      // Static preview fallback returned SPA HTML instead of proxy JSON
       proxyStatus = 'unavailable';
     } catch {
       proxyStatus = 'unavailable';
@@ -82,7 +101,7 @@ const resilientSupabaseFetch: typeof fetch = async (input, init) => {
   return fetch(input, init);
 };
 
-export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+export const supabase = createClient(EFFECTIVE_URL, EFFECTIVE_KEY, {
   global: {
     fetch: resilientSupabaseFetch,
   },

@@ -1,12 +1,10 @@
 /**
  * Neuro AI Development Academy - Transactional Email Notification Service
- * Integrates with Postmark Transactional Email API (with optional SendGrid fallback) for real-time alerts on:
+ * Integrates with Resend via the server-side transactional email relay (with sandbox fallback) for real-time alerts on:
  * 1. Course Enrollment Confirmations
  * 2. Certificate of Completion Issuance & Verification
  */
 
-import { db, auth, isFirebaseConfigured } from '../firebase';
-import { collection, doc, setDoc } from 'firebase/firestore';
 import { safeFetchJson } from '../utils/safeFetchJson';
 import { getActiveAccessToken } from './sqlApiClient';
 
@@ -33,7 +31,7 @@ export interface EmailNotificationRecord {
   verificationCode?: string;
   sentAt: string;
   status: 'delivered' | 'simulated' | 'failed';
-  provider: 'Postmark' | 'SendGrid v3';
+  provider: 'Resend' | 'SendGrid v3' | 'Sandbox';
   htmlContent: string;
   textContent: string;
   read: boolean;
@@ -68,23 +66,6 @@ function saveNotification(record: EmailNotificationRecord) {
     window.dispatchEvent(new CustomEvent('ngl_email_sent', { detail: record }));
   } catch (err) {
     console.warn('Could not save notification to localStorage:', err);
-  }
-
-  // Sync to Firestore if Firebase is configured & user is authenticated
-  try {
-    if (isFirebaseConfigured && auth?.currentUser && db) {
-      const colRef = collection(db, 'email_notifications');
-      const docRef = doc(colRef, record.id);
-      setDoc(docRef, {
-        ...record,
-        syncedAt: new Date().toISOString()
-      }).catch(err => {
-        // Tolerant of Firestore offline mode
-        console.info('Firestore notification sync deferred (offline/cached):', err?.message);
-      });
-    }
-  } catch {
-    // Non-blocking
   }
 }
 
@@ -369,7 +350,7 @@ export function buildCertificateReadyEmailHtml(params: {
 }
 
 /**
- * Dispatch Email via Postmark API (or Sandbox Log Mode)
+ * Dispatch Email via server transactional relay (or Sandbox Log Mode)
  */
 export async function dispatchTransactionalEmail(payload: {
   toEmail: string;
@@ -391,7 +372,7 @@ export async function dispatchTransactionalEmail(payload: {
   const sentAt = new Date().toISOString();
 
   let deliveryStatus: 'delivered' | 'simulated' | 'failed' = 'simulated';
-  let activeProvider: 'Postmark' | 'SendGrid v3' = 'Postmark';
+  let activeProvider: 'Resend' | 'SendGrid v3' | 'Sandbox' = 'Sandbox';
 
   try {
     const token = await getActiveAccessToken();
@@ -416,8 +397,12 @@ export async function dispatchTransactionalEmail(payload: {
       );
 
       if (result.ok) {
-        if (result.data.provider === 'SendGrid v3') {
+        if (result.data.provider === 'Resend') {
+          activeProvider = 'Resend';
+        } else if (result.data.provider === 'SendGrid v3') {
           activeProvider = 'SendGrid v3';
+        } else if (result.data.status === 'delivered') {
+          activeProvider = 'Resend';
         }
         deliveryStatus = result.data.status === 'delivered' ? 'delivered' : 'simulated';
       } else {

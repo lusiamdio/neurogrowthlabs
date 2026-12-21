@@ -1,9 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Bot, X, Send, Minimize2, Sparkles } from 'lucide-react';
-import { collection, addDoc, serverTimestamp, query, orderBy, onSnapshot } from 'firebase/firestore';
-import { db, isFirebaseConfigured } from '../../firebase';
-import { supabase } from '../../supabase';
+import { isSupabaseConfigured, supabase } from '../../supabase';
 
 const INITIAL_MESSAGE = {
   id: 'initial',
@@ -33,30 +31,6 @@ export default function TebogoChatbot() {
     };
   }, []);
 
-  useEffect(() => {
-    if (!isFirebaseConfigured || !db) return;
-    const q = query(collection(db, 'chat_sessions', sessionId, 'messages'), orderBy('timestamp', 'asc'));
-    const unsubscribe = onSnapshot(
-      q,
-      (snapshot) => {
-        const fetchedMessages = snapshot.docs.map((doc) => ({
-          id: doc.id,
-          ...doc.data(),
-        }));
-        if (fetchedMessages.length > 0) {
-          setMessages([INITIAL_MESSAGE, ...fetchedMessages]);
-        } else {
-          setMessages([INITIAL_MESSAGE]);
-        }
-      },
-      (error) => {
-        console.warn('Firestore onSnapshot error:', error);
-      }
-    );
-
-    return () => unsubscribe();
-  }, [sessionId]);
-
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   };
@@ -73,43 +47,31 @@ export default function TebogoChatbot() {
     setInput('');
     setIsTyping(true);
 
-    if (!isFirebaseConfigured) {
-      setMessages((prev) => [...prev, { id: `u-${Date.now()}`, role: 'user', text: userMessage }]);
-    }
+    setMessages((prev) => [...prev, { id: `u-${Date.now()}`, role: 'user', text: userMessage }]);
 
-    // 1. Dual-write user message
-    if (isFirebaseConfigured && db) {
+    let currentUserId: string | null = null;
+    if (isSupabaseConfigured) {
       try {
-        const messagesRef = collection(db, 'chat_sessions', sessionId, 'messages');
-        await addDoc(messagesRef, {
-          role: 'user',
-          text: userMessage,
-          timestamp: serverTimestamp()
-        });
-      } catch (fErr) {
-        console.warn('Firebase save chatbot message failed:', fErr);
+        const { data: sessionData } = await supabase.auth.getSession();
+        currentUserId = sessionData?.session?.user?.id || null;
+      } catch {
+        currentUserId = null;
       }
     }
 
-    let currentUserId: string | null = null;
-    try {
-      const { data: sessionData } = await supabase.auth.getSession();
-      currentUserId = sessionData?.session?.user?.id || null;
-    } catch {
-      currentUserId = null;
-    }
-
-    try {
-      const { error: msgErr } = await supabase.from('chat_messages').insert({
-        session_id: sessionId,
-        ...(currentUserId ? { user_id: currentUserId } : {}),
-        role: 'user',
-        text: userMessage,
-        created_at: new Date().toISOString()
-      });
-      if (msgErr) throw msgErr;
-    } catch (sErr) {
-      console.warn('Supabase save chatbot message failed:', sErr);
+    if (isSupabaseConfigured && currentUserId) {
+      try {
+        const { error: msgErr } = await supabase.from('chat_messages').insert({
+          session_id: sessionId,
+          user_id: currentUserId,
+          role: 'user',
+          text: userMessage,
+          created_at: new Date().toISOString()
+        });
+        if (msgErr) throw msgErr;
+      } catch (sErr) {
+        console.warn('Supabase save chatbot message failed:', sErr);
+      }
     }
 
     if (replyTimerRef.current) clearTimeout(replyTimerRef.current);
@@ -117,37 +79,22 @@ export default function TebogoChatbot() {
       setIsTyping(false);
       const aiResponse = `I see you are exploring our ${window.location.pathname} page. You can explore our Academy, Research Papers, Enterprise Infrastructures, or Partner programs directly from the navigation menu.`;
 
-      if (!isFirebaseConfigured) {
-        setMessages((prev) => [...prev, { id: `a-${Date.now()}`, role: 'ai', text: aiResponse }]);
-      }
+      setMessages((prev) => [...prev, { id: `a-${Date.now()}`, role: 'ai', text: aiResponse }]);
 
-      // 2. Dual-write AI response
-      if (isFirebaseConfigured && db) {
+      if (isSupabaseConfigured && currentUserId) {
         try {
-          const messagesRef = collection(db, 'chat_sessions', sessionId, 'messages');
-          await addDoc(messagesRef, {
+          const { error: aiErr } = await supabase.from('chat_messages').insert({
+            session_id: sessionId,
+            user_id: currentUserId,
             role: 'ai',
             text: aiResponse,
-            systemPromptContext: `Current Page URL: ${window.location.href}`,
-            timestamp: serverTimestamp()
+            system_prompt_context: `Current Page URL: ${window.location.href}`,
+            created_at: new Date().toISOString()
           });
-        } catch (fErr) {
-          console.warn('Firebase save chatbot AI message failed:', fErr);
+          if (aiErr) throw aiErr;
+        } catch (sErr) {
+          console.warn('Supabase save chatbot AI message failed:', sErr);
         }
-      }
-
-      try {
-        const { error: aiErr } = await supabase.from('chat_messages').insert({
-          session_id: sessionId,
-          ...(currentUserId ? { user_id: currentUserId } : {}),
-          role: 'ai',
-          text: aiResponse,
-          system_prompt_context: `Current Page URL: ${window.location.href}`,
-          created_at: new Date().toISOString()
-        });
-        if (aiErr) throw aiErr;
-      } catch (sErr) {
-        console.warn('Supabase save chatbot AI message failed:', sErr);
       }
     }, 1000);
   };

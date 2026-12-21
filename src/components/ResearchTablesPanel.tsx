@@ -11,6 +11,7 @@ import {
   type ParsedInlineTable,
 } from '../utils/tableParser';
 import { safeFetchJson } from '../utils/safeFetchJson';
+import { getActiveAccessToken } from '../services/sqlApiClient';
 import ResearchTableView from './ResearchTableView';
 
 type TableLens = 'comprehensive' | 'technical' | 'governance' | 'implementation';
@@ -69,11 +70,16 @@ export default function ResearchTablesPanel({
       setLoading(true);
       setError(null);
       try {
+        const token = await getActiveAccessToken();
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (token) {
+          headers.Authorization = `Bearer ${token}`;
+        }
         const res = await safeFetchJson<TablesApiResponse>(
           `/api/research/${encodeURIComponent(paper.id)}/tables`,
           {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers,
             body: JSON.stringify({ lens: targetLens, force }),
             signal,
           }

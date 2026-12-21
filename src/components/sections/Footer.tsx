@@ -1,8 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { Hexagon, Twitter, Linkedin, Youtube, ShieldCheck } from 'lucide-react';
-import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
-import { db, isFirebaseConfigured } from '../../firebase';
 import { postNewsletterSubscription } from '../../services/sqlApiClient';
 
 export default function Footer() {
@@ -35,21 +33,7 @@ export default function Footer() {
     setIsSubmitting(true);
     let savedAnywhere = false;
     try {
-      // 1. Dual-write to Firebase Firestore when configured
-      if (isFirebaseConfigured) {
-        try {
-          await addDoc(collection(db, 'subscriptions'), {
-            email: trimmedEmail,
-            createdAt: serverTimestamp(),
-            status: 'active'
-          });
-          savedAnywhere = true;
-        } catch (fErr) {
-          console.warn("Firebase newsletter subscription save failed:", fErr);
-        }
-      }
-
-      // 2. Persist via SQL Backend API (/api/v1/sql/subscriptions) + Supabase fallback
+      // 1. Persist via SQL Backend API (/api/v1/sql/subscriptions) + Supabase fallback
       try {
         await postNewsletterSubscription(trimmedEmail, 'footer_newsletter');
         savedAnywhere = true;

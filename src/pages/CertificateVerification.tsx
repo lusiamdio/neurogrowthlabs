@@ -38,30 +38,15 @@ export default function CertificateVerification() {
   );
 
   const registeredProfile = useMemo(() => {
-    try {
-      const savedSession = localStorage.getItem('ngl_learner_session');
-      const sessionObj = savedSession ? JSON.parse(savedSession) : null;
-      const emailKey = (user?.email || sessionObj?.email || '').trim().toLowerCase();
-      const regStore = JSON.parse(localStorage.getItem('ngl_registered_learners') || '{}');
-      const regEntry = emailKey ? regStore[emailKey] : null;
-      return {
-        name:
-          user?.displayName ||
-          sessionObj?.displayName ||
-          regEntry?.displayName ||
-          (emailKey ? emailKey.split('@')[0] : 'Tebogo Mokoena'),
-        email: user?.email || sessionObj?.email || regEntry?.email || '',
-        country: user?.country || sessionObj?.country || regEntry?.country || 'South Africa',
-        registeredAt: user?.registeredAt || sessionObj?.registeredAt || regEntry?.registeredAt || '',
-      };
-    } catch {
-      return {
-        name: user?.displayName || user?.email?.split('@')[0] || 'Tebogo Mokoena',
-        email: user?.email || '',
-        country: user?.country || 'South Africa',
-        registeredAt: user?.registeredAt || '',
-      };
-    }
+    const emailKey = (user?.email || '').trim().toLowerCase();
+    return {
+      name:
+        user?.displayName ||
+        (emailKey ? emailKey.split('@')[0] : 'Scholar'),
+      email: user?.email || '',
+      country: user?.country || 'South Africa',
+      registeredAt: user?.registeredAt || '',
+    };
   }, [user]);
 
   const [studentName, setStudentName] = useState(registeredProfile.name);

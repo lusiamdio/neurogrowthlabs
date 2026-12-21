@@ -1,7 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
-import { db, isFirebaseConfigured } from '../firebase';
 import { postContactSubmission } from '../services/sqlApiClient';
 import Navbar from '../components/sections/Navbar';
 import Footer from '../components/sections/Footer';
@@ -89,21 +87,7 @@ export default function Contact() {
     if (!formData.fullName || !formData.email) return;
     setIsSubmitting(true);
     try {
-      // 1. Dual-write to Firebase when configured
-      if (isFirebaseConfigured) {
-        try {
-          await addDoc(collection(db, 'contact_submissions'), {
-            ...formData,
-            inquiryType,
-            status: 'unread',
-            createdAt: serverTimestamp()
-          });
-        } catch (fErr) {
-          console.warn("Firebase contact submission save failed:", fErr);
-        }
-      }
-
-      // 2. Write via SQL Backend API (/api/v1/sql/contact-submissions) + Supabase fallback
+      // 1. Write via SQL Backend API (/api/v1/sql/contact-submissions) + Supabase fallback
       try {
         await postContactSubmission({
           fullName: formData.fullName,
